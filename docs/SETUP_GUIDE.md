@@ -258,7 +258,7 @@ and must ask or choose; nothing is sent by guesswork. The full guide is in `docs
 | Claude Desktop does not list **muse** | The config file has a typo, a wrong path, or Claude was not fully restarted | Check the `\\` and commas, check the `command` path exists, then quit Claude from the tray icon and open it again. |
 | Claude says a muse tool failed | The reason is in the log | In PowerShell: `notepad "$env:APPDATA\Claude\logs\mcp-server-muse.log"` |
 | `VM_UNAVAILABLE` | Muse could not say which agent is yours right now (it is restarting) | Wait a minute and try again. |
-| `VM_NOT_READY` (or a `502`) | Your Muse agent is asleep, or still warming up. The tools already asked it to wake and waited about 45 seconds | Ask Claude to try the same thing again, or to wake it first (the `muse_wake` tool). If it never comes up, open <https://muse.ai/> in your browser once. |
+| `VM_NOT_READY`, `not ready:` or a `502` | Your Muse agent is asleep, or still warming up. The tools and `doctor` already asked it to wake and waited about 45 seconds | Ask Claude to try the same thing again, or to wake it first (the `muse_wake` tool). If it never comes up, open <https://muse.ai/> in your browser once. |
 
 ## macOS (short version)
 

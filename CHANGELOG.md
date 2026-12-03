@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.2
+
+The command-line commands now cope with a sleeping Muse VM too.
+
+- `muse-mcp doctor`, `status`, `threads`, `send`, `history`, `raw` and the other command-line commands used to open their
+  own connection and crashed with a traceback on a 502. They now go through the same door as the tools: the VM is woken
+  and waited for (progress goes to stderr, e.g. "The Muse VM is asleep or warming up ..."), and if it is still not up they
+  end with `not ready: ...` and exit code 5.
+- They also refuse, before sending anything, a login that has turned into a different Muse account than the pinned one
+  (`account mismatch: ...`, exit code 2). Before, only the MCP tools did.
+- Any other connection problem (no network, DNS) is one `error: ...` line instead of a traceback; `MUSE_DEBUG=1` brings
+  the full trace back.
+
 ## 0.3.1
 
 A sleeping Muse VM no longer ends a call with a vague `GATEWAY_ERROR`.

@@ -30,7 +30,14 @@ def connect(cfg):
     cookies = load_cookies(path)
     if not cookies.strip():
         raise AuthError(f"cookies file {cfg['cookies_file']} is empty; run `muse-mcp auth export`")
-    return Gateway(cookies, vm_id=cfg.get("vm_id"))
+    # Through the same door as the MCP tools: a sleeping VM (HTTP 502) is woken and waited for, and a login that has
+    # turned into a different Muse account than the pinned one is refused before anything is sent.
+    from muse_mcp.client import MuseClient           # here: muse_mcp.client itself imports this module
+    client = MuseClient(config_loader=lambda: cfg, gateway_factory=lambda *a, **k: Gateway(*a, **k),
+                        notice=lambda text: print(text, file=sys.stderr))
+    gateway, _info = client._open_gateway(cookies, cfg)
+    client._check_pin(gateway, cfg)
+    return gateway
 
 
 def out(obj):
@@ -537,17 +544,30 @@ def main():
     p.add_argument("--timeout", type=int, default=30); p.set_defaults(fn=cmd_raw)
 
     args = ap.parse_args()
+    from muse_mcp.client import VMNotReady, redact    # here: muse_mcp.client itself imports this module
     try:
         args.fn(args)
     except AuthError as e:
         print(f"auth error: {e}", file=sys.stderr)
         sys.exit(2)
+    except accounts.AccountMismatch as e:
+        print(f"account mismatch: {e}", file=sys.stderr)
+        sys.exit(2)
+    except VMNotReady as e:
+        print(f"not ready: {e}", file=sys.stderr)
+        sys.exit(5)
     except GatewayError as e:
         print(f"gateway error: {e}", file=sys.stderr)
         sys.exit(3)
     except TimeoutError as e:
         print(f"timeout: {e}", file=sys.stderr)
         sys.exit(4)
+    except Exception as e:                                  # a connection problem should read as one line, not a traceback
+        if os.environ.get("MUSE_DEBUG"):
+            raise
+        print(f"error: {type(e).__name__}: {redact(str(e))[:300]}  (set MUSE_DEBUG=1 to see the full trace)",
+              file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

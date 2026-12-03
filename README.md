@@ -161,7 +161,7 @@ Every failure returns a structured `code` and message, for example `AUTH_REQUIRE
 ## When Muse is asleep
 
 A Muse VM goes to sleep when Muse is closed, and while it sleeps its gateway refuses connections with a `502`. Every tool
-(including background jobs) now notices that, asks Muse to wake the VM, and retries every few seconds for up to
+(including background jobs, and the old command-line commands such as `doctor`) now notices that, asks Muse to wake the VM, and retries every few seconds for up to
 `MUSE_WAKE_WAIT_SECONDS` (default 45), so a call made against a sleeping VM usually just takes longer. If the VM is
 still warming up after that, the call returns `VM_NOT_READY` with `retry_after_seconds`: repeat the same call, or run
 `muse_wake` (or `muse-mcp wake --account NAME`). `muse_accounts(check=true)` only looks: a sleeping account shows as

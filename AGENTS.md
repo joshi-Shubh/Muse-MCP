@@ -36,7 +36,7 @@ The command-line client (`cli.py`) and transport (`muse.py`) sit at the reposito
   `MUSE_CONFIG_DIR` directly in new code: go through those helpers. Muse file paths repeat between accounts, so a download
   record shared by two accounts would be a data bug.
 - Every connection goes through `MuseClient._open_gateway` (via `_gateway`), which is where a sleeping VM (HTTP 502/503/504,
-  `muse.vm_not_ready`) is woken and waited for (`MUSE_WAKE_WAIT_SECONDS`). Do not open a `Gateway` anywhere else, and do not
+  `muse.vm_not_ready`) is woken and waited for (`MUSE_WAKE_WAIT_SECONDS`). Do not open a `Gateway` anywhere else (the old command line's `cli.connect` uses it too), and do not
   retry `VMNotReady` in a loop: it has already waited. A read-only look (`accounts._probe`) passes `wake_wait=0`.
 - `shots.json` is changed only through `shots._mutate` (re-entrant lock, temp file plus `os.replace`).
 - Output stays inside `MUSE_PROJECTS_ROOT` or the download folder; paths that escape are refused. Never overwrite a

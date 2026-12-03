@@ -82,10 +82,10 @@ class WakeBase(AccountsBase):
             os.environ["MUSE_WAKE_WAIT_SECONDS"] = self._wake_env
         super().tearDown()
 
-    def client(self, factory, wake=None, wait=None):
+    def client(self, factory, wake=None, wait=None, notice=None):
         self.wake = wake or WakeRecorder()
         return MuseClient(config_loader=lambda: dict(self.config), gateway_factory=factory, wake_wait=wait,
-                          wake_fn=self.wake, sleep_fn=self.clock.sleep, clock=self.clock)
+                          wake_fn=self.wake, sleep_fn=self.clock.sleep, clock=self.clock, notice=notice)
 
 
 class DetectionTests(unittest.TestCase):
@@ -238,6 +238,27 @@ class ConnectTests(WakeBase):
         self.assertEqual(len(self.wake.calls), 1)
 
 
+class NoticeTests(WakeBase):
+    def test_a_wait_is_announced_once_and_its_end_too(self):
+        told = []
+        self.client(Sleepy(fail=3), notice=told.append)._open_gateway("c", self.config)
+        self.assertEqual(len(told), 2)
+        self.assertIn("asleep or warming up", told[0])
+        self.assertIn("up to 45 s", told[0])
+        self.assertIn("is up", told[1])
+
+    def test_an_awake_vm_says_nothing(self):
+        told = []
+        self.client(Sleepy(fail=0), notice=told.append)._open_gateway("c", self.config)
+        self.assertEqual(told, [])
+
+    def test_the_tools_do_not_print_anything_by_default(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.client(Sleepy(fail=2)).status()
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+
+
 class WakeToolTests(WakeBase):
     def test_wake_reports_connected_and_whether_it_had_been_asleep(self):
         res = self.client(Sleepy(fail=2)).wake(30)
@@ -374,6 +395,99 @@ class CommandLineTests(WakeBase):
         code, text = self.run_wake(["wake"], {"ok": False, "error": {"code": "VM_NOT_READY"}})
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(text)["waited"], 60.0)
+
+
+class LegacyCommandTests(WakeBase):
+    """The old command-line commands (doctor, status, send ...) open their connection through the same wake logic."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = {"cookies_file": self.acct.cookies_file}
+        self.err = io.StringIO()
+        self.recorder = WakeRecorder()
+
+    def patched(self, factory):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(cli, "Gateway", factory))
+        stack.enter_context(mock.patch("muse_mcp.client.wake_vm", self.recorder))
+        stack.enter_context(mock.patch("muse_mcp.client.time.sleep"))
+        stack.enter_context(mock.patch.object(cli, "load_config", lambda: dict(self.cfg)))
+        stack.enter_context(contextlib.redirect_stderr(self.err))
+        return stack
+
+    def run_main(self, argv, factory):
+        out = io.StringIO()
+        code = 0
+        with self.patched(factory), mock.patch.object(sys, "argv", ["muse-mcp"] + argv), contextlib.redirect_stdout(out):
+            try:
+                cli.main()
+            except SystemExit as exc:
+                code = exc.code or 0
+        return code, out.getvalue(), self.err.getvalue()
+
+    def test_connect_wakes_a_sleeping_vm_and_says_so_on_stderr(self):
+        factory = Sleepy(fail=2)
+        with self.patched(factory):
+            gw = cli.connect(self.cfg)
+        self.assertIs(gw, factory.gateways[0])
+        self.assertEqual(len(self.recorder.calls), 1)
+        self.assertIn("asleep or warming up", self.err.getvalue())
+
+    def test_connect_without_waiting_raises_not_ready(self):
+        from muse_mcp.client import VMNotReady
+        os.environ["MUSE_WAKE_WAIT_SECONDS"] = "0"
+        with self.patched(Sleepy(fail=10 ** 6)), self.assertRaises(VMNotReady):
+            cli.connect(self.cfg)
+        self.assertEqual(self.recorder.calls, [])
+
+    def test_connect_refuses_a_login_that_is_a_different_account_than_the_pinned_one(self):
+        self.cfg["expect_vm_id"] = "pinned-elsewhere"
+        factory = Sleepy(fail=0, vm_id="vm-1")
+        with self.patched(factory), self.assertRaises(accounts.AccountMismatch):
+            cli.connect(self.cfg)
+        self.assertTrue(all(g.closed >= 1 for g in factory.gateways))
+
+    def test_status_on_a_sleeping_vm_wakes_it_and_prints_the_answer(self):
+        code, out, err = self.run_main(["status"], Sleepy(fail=2))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["vm_id"], "vm-1")
+        self.assertIn("is up", err)
+
+    def test_status_still_asleep_ends_with_a_clear_line_and_no_traceback(self):
+        os.environ["MUSE_WAKE_WAIT_SECONDS"] = "0"
+        code, out, err = self.run_main(["status"], Sleepy(fail=10 ** 6))
+        self.assertEqual(code, 5)
+        self.assertEqual(out, "")
+        self.assertIn("not ready:", err)
+        self.assertIn("muse_wake", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_pinned_mismatch_is_one_clear_line(self):
+        self.cfg["expect_vm_id"] = "pinned-elsewhere"
+        code, _out, err = self.run_main(["status"], Sleepy(fail=0, vm_id="vm-1"))
+        self.assertEqual(code, 2)
+        self.assertIn("account mismatch:", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_any_other_connection_problem_is_one_line_too_and_debug_shows_the_trace(self):
+        factory = Sleepy(fail=10 ** 6, error=RuntimeError("Could not resolve host: muse.ai access_token=abc123secret"))
+        code, _out, err = self.run_main(["status"], factory)
+        self.assertEqual(code, 1)
+        self.assertIn("error: RuntimeError: Could not resolve host", err)
+        self.assertNotIn("abc123secret", err)
+        self.assertNotIn("Traceback", err)
+        os.environ["MUSE_DEBUG"] = "1"
+        try:
+            with self.assertRaises(RuntimeError):
+                self.run_main(["status"], Sleepy(fail=10 ** 6, error=RuntimeError("boom")))
+        finally:
+            os.environ.pop("MUSE_DEBUG", None)
+
+    def test_a_missing_login_keeps_its_own_message(self):
+        os.remove(self.acct.cookies_file)
+        code, _out, err = self.run_main(["status"], Sleepy(fail=0))
+        self.assertEqual(code, 2)
+        self.assertIn("auth error:", err)
 
 
 class ErrorShapeTests(unittest.TestCase):

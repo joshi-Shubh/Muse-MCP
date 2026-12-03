@@ -219,15 +219,17 @@ class MuseClient:
         gateway_factory: Optional[Callable[..., Any]] = None,
         wake_wait: Optional[float] = None,
         wake_fn: Optional[Callable[..., Dict[str, Any]]] = None,
-        sleep_fn: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
+        sleep_fn: Optional[Callable[[float], None]] = None,
+        clock: Optional[Callable[[], float]] = None,
+        notice: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._config_loader = config_loader
         self._gateway_factory = gateway_factory or Gateway
         self._wake_wait = wake_wait          # None: read MUSE_WAKE_WAIT_SECONDS on every connection
         self._wake_fn = wake_fn or wake_vm
-        self._sleep = sleep_fn
-        self._clock = clock
+        self._sleep = sleep_fn or time.sleep
+        self._clock = clock or time.monotonic
+        self._notice = notice              # told when a wait starts and ends (the command line prints it; tools do not)
 
     @staticmethod
     def _cookies(config: Dict[str, Any]) -> str:
@@ -266,6 +268,8 @@ class MuseClient:
         while True:
             try:
                 gateway = self._gateway_factory(cookies, vm_id=config.get("vm_id"))
+                if failures and self._notice:
+                    self._notice(f"The Muse VM is up (after {self._clock() - started:.0f} s).")
                 return gateway, {
                     "was_asleep": failures > 0,
                     "waited_seconds": round(self._clock() - started, 1),
@@ -276,6 +280,9 @@ class MuseClient:
                 if not vm_not_ready(exc):
                     raise
                 failures += 1
+                if failures == 1 and wait > 0 and self._notice:
+                    self._notice(f"The Muse VM is asleep or warming up. Asking Muse to wake it and waiting up to "
+                                 f"{wait:.0f} s ...")
                 now = self._clock()
                 if (wait > 0 and now < deadline
                         and (last_wake_at is None or now - last_wake_at >= WAKE_REPEAT_SECONDS)):
