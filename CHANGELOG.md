@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3
+
+- **Windows login export: decoding fixed.** After the 0.2.2 fix, `muse-mcp auth export` stopped with
+  `UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d` and then `TypeError: the JSON object must be str, bytes or
+  bytearray, not NoneType`. `agent-browser` prints UTF-8 but Windows decoded its output with the cp1252 code page. The
+  output is now read as UTF-8 (a bad byte is replaced, not fatal), empty output gives a clear error, and `cookies.txt` is
+  written as UTF-8.
+- 4 new tests (154 in total).
+
 ## 0.2.2
 
 - **Windows login export fixed.** `muse-mcp auth export` stopped with `FileNotFoundError: [WinError 2]` when

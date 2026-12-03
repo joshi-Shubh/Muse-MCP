@@ -39,7 +39,7 @@ The command-line client (`cli.py`) and transport (`muse.py`) sit at the reposito
 
 ```bash
 uv venv && uv pip install --python .venv/bin/python -r requirements.txt -e .
-python -m unittest discover -s tests          # 150 tests, mocked Muse, about 70-80 s
+python -m unittest discover -s tests          # 154 tests, mocked Muse, about 70-80 s
 python tests/test_shots.py FullProjectTests   # one class (run the file by path)
 muse-mcp doctor                               # needs auth: muse-mcp auth export
 python scripts/smoke_test.py                  # read-only live check

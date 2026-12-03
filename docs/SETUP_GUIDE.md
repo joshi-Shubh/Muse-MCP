@@ -229,6 +229,7 @@ That one sends a real request to your Muse agent.
 | `running scripts is disabled on this system` (when installing agent-browser) | Windows blocks the npm script | Use `npm.cmd i -g agent-browser`. |
 | `auth export requires agent-browser` | Step 5 is missing or this window is old | Do Step 5, then open a new PowerShell. |
 | `no muse.ai tab open in Chrome` | Chrome has no muse.ai tab | Open <https://muse.ai/> in Chrome, click that tab, run the command again. |
+| `UnicodeDecodeError: 'charmap' codec can't decode byte` or `TypeError: the JSON object must be str` when you run `auth export` | You have a version older than 0.2.3. Chrome's tab list holds a character that older versions could not read on Windows | Download the latest version (see **How to update later**) and run `auth export` again. |
 | `FileNotFoundError: [WinError 2]` when you run `auth export` | You have a version older than 0.2.2, which could not start the npm program `agent-browser` on Windows | Download the latest version (see **How to update later**), redo Step 4, and run `auth export` again. |
 | `cookie export failed` | Remote debugging is off, or the Chrome question was not answered in time | Do Step 6, part 2 again, run the command, and click **Allow** quickly. |
 | `refusing to overwrite cookies: no hatch_sess` | You are not logged in to Muse in this Chrome | Log in at <https://muse.ai/>, then run `auth export` again. Your old login file was not touched. |

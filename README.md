@@ -17,7 +17,7 @@ board, re-derive behaviour from a current Muse web bundle (see `docs/PROTOCOL.md
 
 ## Status
 
-- 150 automated tests pass on Linux (2 more need a real prompt file and are skipped without one), using mocked
+- 154 automated tests pass on Linux (2 more need a real prompt file and are skipped without one), using mocked
   gateways and a simulated Muse. `.github/workflows/tests.yml` runs them on Linux, Windows and macOS for every push.
 - **Not yet proven against the real Muse:** generated reference images, a keyframe with two references, clips that
   inherit references, a whole ad through the queue, late-file recovery after a real timeout, the `user_ok` retake path.
@@ -170,7 +170,7 @@ needs `user_ok=`, the user's own words. The prompt-file format, gates and recove
 ## Development
 
 ```bash
-python -m unittest discover -s tests          # 150 tests, no Muse account needed (about 70-80 s)
+python -m unittest discover -s tests          # 154 tests, no Muse account needed (about 70-80 s)
 muse-mcp doctor                               # after authenticating
 python scripts/smoke_test.py                  # read-only live check
 ```

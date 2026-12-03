@@ -45,15 +45,18 @@ def _browser_run(argv):
     if exe:
         argv[0] = exe
     try:
-        r = subprocess.run(argv, capture_output=True, text=True)
+        # agent-browser writes UTF-8 (page titles and URLs can hold any character). Without an explicit encoding
+        # Windows decodes with its code page (cp1252), the reader thread fails and stdout comes back as None.
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as exc:
         raise RuntimeError(f"could not start {argv[0]}: {exc}")
+    stdout = r.stdout or ""
     if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout)[:200] or f"exit {r.returncode}")
+        raise RuntimeError((r.stderr or stdout)[:200] or f"exit {r.returncode}")
     try:
-        doc = json.loads(r.stdout)
+        doc = json.loads(stdout)
     except json.JSONDecodeError:
-        raise RuntimeError((r.stdout or r.stderr)[:200] or "empty output")
+        raise RuntimeError(stdout[:200] or (r.stderr or "")[:200] or "empty output")
     if isinstance(doc, dict) and doc.get("success") is False:
         raise RuntimeError(str(doc.get("error") or "unknown error")[:200])
     return doc.get("data", {}) if isinstance(doc, dict) else doc
@@ -117,7 +120,7 @@ def cmd_auth_export(_args):
         ]))
     if os.path.exists(COOKIES_FILE):
         os.replace(COOKIES_FILE, COOKIES_FILE + ".bak")
-    with open(COOKIES_FILE, "w") as fh:
+    with open(COOKIES_FILE, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
     os.chmod(COOKIES_FILE, 0o600)
     print(f"saved {len(jar)} muse.ai cookies to {COOKIES_FILE}")

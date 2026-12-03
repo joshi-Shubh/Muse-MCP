@@ -68,6 +68,35 @@ class BrowserLaunchTests(unittest.TestCase):
                 cli._browser_run(["agent-browser", "tab", "list"])
         self.assertIn("could not start agent-browser", str(ctx.exception))
 
+    def test_it_reads_the_output_as_utf_8_and_never_with_the_windows_code_page(self):
+        with mock.patch.object(cli.shutil, "which", return_value=None), \
+                mock.patch("subprocess.run", return_value=self.Done()) as run:
+            cli._browser_run(["agent-browser", "tab", "list", "--json"])
+        self.assertEqual(run.call_args[1].get("encoding"), "utf-8")
+        self.assertEqual(run.call_args[1].get("errors"), "replace")
+
+    def test_a_real_program_printing_non_ascii_json_is_read_correctly(self):
+        code = ("import sys, json; sys.stdout.buffer.write(json.dumps({'success': True, 'data': {'title': "
+                "'\u029d \u2714 \U0001F600 \u2014 caf\u00e9'}}, ensure_ascii=False).encode('utf-8'))")
+        data = cli._browser_run([sys.executable, "-c", code])
+        self.assertEqual(data["title"], "\u029d \u2714 \U0001F600 \u2014 caf\u00e9")
+
+    def test_a_stray_invalid_byte_in_the_output_is_replaced_not_fatal(self):
+        payload = b'{"success": true, "data": {"t": "a\x9db"}}'            # 0x9d alone is not valid UTF-8
+        data = cli._browser_run([sys.executable, "-c", f"import sys; sys.stdout.buffer.write({payload!r})"])
+        self.assertEqual(data["t"], "a\ufffdb")
+
+    def test_empty_output_is_a_runtime_error_not_a_type_error(self):
+        class Empty:
+            returncode = 0
+            stdout = None
+            stderr = ""
+        with mock.patch.object(cli.shutil, "which", return_value=None), \
+                mock.patch("subprocess.run", return_value=Empty()):
+            with self.assertRaises(RuntimeError) as ctx:
+                cli._browser_run(["agent-browser", "tab", "list"])
+        self.assertIn("empty output", str(ctx.exception))
+
     def test_auth_export_prints_a_clear_failure_when_agent_browser_cannot_start(self):
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, \
