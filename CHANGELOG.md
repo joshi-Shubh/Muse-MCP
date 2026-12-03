@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
+- **Windows login export fixed.** `muse-mcp auth export` stopped with `FileNotFoundError: [WinError 2]` when
+  `agent-browser` was installed with npm: Windows cannot start the `agent-browser.cmd` shim by its bare name. The command
+  now runs the full path that `shutil.which` finds, and a program that cannot start gives a clear
+  `cookie export failed: could not start ...` message instead of a traceback.
+- 4 new tests (150 in total).
 - `docs/SETUP_GUIDE.md`: step-by-step setup for people who have never used a command line (uv, the program, Node.js and
   agent-browser for the login export, Chrome remote debugging, Claude Desktop config, a safe first test, updating,
   troubleshooting). Linked from the README.

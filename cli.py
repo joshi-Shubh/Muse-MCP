@@ -38,7 +38,16 @@ def _browser_run(argv):
     """Run agent-browser, parsing its JSON envelope. NOTE: it exits 0 even
     on failure, reporting {"success": false, "error": ...} on stdout."""
     import subprocess
-    r = subprocess.run(argv, capture_output=True, text=True)
+    argv = list(argv)
+    # Windows cannot start an npm shim such as agent-browser.cmd by its bare name (WinError 2), although
+    # shutil.which finds it: run it by the full path that which returns.
+    exe = shutil.which(argv[0])
+    if exe:
+        argv[0] = exe
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as exc:
+        raise RuntimeError(f"could not start {argv[0]}: {exc}")
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[:200] or f"exit {r.returncode}")
     try:
