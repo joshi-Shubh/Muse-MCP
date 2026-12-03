@@ -14,6 +14,7 @@ import shutil
 import sys
 import time
 
+from muse_mcp import accounts
 from muse_mcp.config import CONFIG_DIR, COOKIES_FILE, load_config
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,8 +23,10 @@ from muse import Gateway, AuthError, GatewayError, load_cookies  # noqa: E402
 
 def connect(cfg):
     path = cfg["cookies_file"]
+    acct = accounts.current()
+    export = f"muse-mcp auth export --account {acct.name}" if acct is not None else "muse-mcp auth export"
     if not os.path.exists(path):
-        raise AuthError(f"no cookies file at {path}; log in to muse.ai in Chrome and run `muse-mcp auth export`")
+        raise AuthError(f"no cookies file at {path}; log in to muse.ai in Chrome and run `{export}`")
     cookies = load_cookies(path)
     if not cookies.strip():
         raise AuthError(f"cookies file {cfg['cookies_file']} is empty; run `muse-mcp auth export`")
@@ -93,7 +96,9 @@ def cmd_auth_export(_args):
     if shutil.which("agent-browser") is None:
         print("auth export requires agent-browser; install it with `npm i -g agent-browser`", file=sys.stderr)
         sys.exit(1)
-    os.makedirs(CONFIG_DIR, exist_ok=True)
+    acct = accounts.current()           # set with --account when accounts are configured
+    config_dir, cookies_path = (acct.config_dir, acct.cookies_file) if acct else (CONFIG_DIR, COOKIES_FILE)
+    os.makedirs(config_dir, exist_ok=True)
     jar, err = _browser_cookies(headed=True)
     if jar is None and err != "no muse.ai tab open in Chrome":
         # Headed attach failed (no Chrome, old agent-browser, ...): a plain
@@ -118,12 +123,30 @@ def cmd_auth_export(_args):
             "TRUE" if c.get("secure") else "FALSE",
             str(int(c.get("expires", 0) or 0)), c["name"], c["value"],
         ]))
-    if os.path.exists(COOKIES_FILE):
-        os.replace(COOKIES_FILE, COOKIES_FILE + ".bak")
-    with open(COOKIES_FILE, "w", encoding="utf-8", newline="\n") as fh:
+    backed_up = os.path.exists(cookies_path)
+    if backed_up:
+        os.replace(cookies_path, cookies_path + ".bak")
+    with open(cookies_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
-    os.chmod(COOKIES_FILE, 0o600)
-    print(f"saved {len(jar)} muse.ai cookies to {COOKIES_FILE}")
+    os.chmod(cookies_path, 0o600)
+    if acct is not None and acct.expect_vm_id:
+        # This account is pinned to one Muse account: make sure the browser really was logged in to that one.
+        probe = accounts._probe(acct)
+        error = probe.get("error") or {}
+        if not probe.get("reachable") and error.get("code") == "ACCOUNT_MISMATCH":
+            if backed_up:
+                os.replace(cookies_path + ".bak", cookies_path)
+            else:
+                os.remove(cookies_path)
+            print(f"refusing to save: Chrome is logged in to a different Muse account than {acct.name!r}. "
+                  "The old login was put back. Log in to the right account in Chrome and run this again.",
+                  file=sys.stderr)
+            sys.exit(1)
+    suffix = f" for account {acct.name!r}" if acct is not None else ""
+    print(f"saved {len(jar)} muse.ai cookies to {cookies_path}{suffix}")
+    if acct is not None and not acct.expect_vm_id:
+        print(f"tip: `muse-mcp accounts check --pin` records which Muse account {acct.name!r} is, "
+              "so a login from the wrong account is refused later.")
 
 
 def cmd_status(_args):
@@ -417,17 +440,13 @@ def cmd_session_op(kind):
     return run
 
 
-def cmd_wake(_args):
-    cfg = load_config()
-    from muse import _hatch_headers, fetch_access_token, fetch_session_info, load_cookies
-    from curl_cffi import requests as rq
-    cookies = load_cookies(cfg["cookies_file"])
-    at = fetch_access_token(cookies)
-    vm_id = cfg.get("vm_id") or fetch_session_info(cookies)["vm_id"]
-    resp = rq.post("https://muse.ai/api/hatch/vm/wake", headers=_hatch_headers(cookies, at),
-                   json={"vm_id": vm_id, "retry_count": 0},
-                   impersonate="chrome", timeout=15)
-    out({"status": resp.status_code, "body": resp.json() if resp.text else None})
+def cmd_wake(args):
+    """Wake the VM and wait until it accepts connections (the same logic the MCP tools use)."""
+    from muse_mcp.client import MuseClient          # imported here: muse_mcp.client itself imports this module
+    result = MuseClient().wake(wait_seconds=args.wait)
+    out(result)
+    if not result.get("ok"):
+        sys.exit(1)
 
 
 def cmd_raw(args):
@@ -509,7 +528,9 @@ def main():
         if kind == "rename":
             p.add_argument("title")
         p.set_defaults(fn=cmd_session_op(kind))
-    sub.add_parser("wake", help="request a VM wake").set_defaults(fn=cmd_wake)
+    p = sub.add_parser("wake", help="wake a sleeping Muse VM and wait until it is ready")
+    p.add_argument("--wait", type=float, default=60.0, help="seconds to wait for it to come up (1-120, default 60)")
+    p.set_defaults(fn=cmd_wake)
     p = sub.add_parser("raw", help="call any gateway method (escape hatch)")
     p.add_argument("method"); p.add_argument("--body", default=None)
     p.add_argument("--param", action="append", default=[], help="path param k=v (repeatable)")

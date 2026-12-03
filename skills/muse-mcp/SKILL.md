@@ -32,6 +32,14 @@ muse-mcp doctor            # authentication + VM status
 Cookies live in `~/.config/muse-cli/cookies.txt` (`MUSE_CONFIG_DIR` changes the folder). When tools later return
 `AUTH_REQUIRED`, run `muse-mcp auth export` again.
 
+## 2b. Several Muse accounts
+
+If `muse_accounts()` lists more than one account (or a call returns `ACCOUNT_REQUIRED`), pass `account="<name>"` on
+**every** call and keep to the account the user named; never guess. Ask the user which account when it is unclear. A
+project (and its chat) belongs to the account that imported it: use the same account for all of its shots. Results say
+`"account"`, so check it. `muse_accounts(check=true)` shows which logins work. An account's login is renewed with
+`muse-mcp auth export --account NAME` after logging in to *that* Muse account in Chrome. Setup: `docs/MULTI_ACCOUNT.md`.
+
 ## 3. Everyday tools
 
 - `muse_status()`, `muse_threads()`, `muse_history(thread, limit)`, `muse_feed()`
@@ -40,6 +48,11 @@ Cookies live in `~/.config/muse-cli/cookies.txt` (`MUSE_CONFIG_DIR` changes the 
 - `muse_generate(prompt, thread, attach=[...])`: ask Muse for an image or clip and save every finished file.
 - `muse_job_status(job_id, wait_seconds)`, `muse_collect(thread)` (save files announced but not yet on disk),
   `muse_download(path)`, `muse_new_chat(title)`, `muse_usage_log()`.
+- `muse_accounts(check=false)`: the accounts, and with `check=true` which ones are logged in (a sleeping VM shows `asleep`).
+- `muse_wake(wait_seconds=45)`: wake a sleeping Muse VM. A closed Muse sleeps and refuses connections (502); every tool
+  already wakes it and waits about 45 s by itself. On `VM_NOT_READY` repeat the same call after `retry_after_seconds`
+  (or call `muse_wake`); to warm several accounts, call `muse_wake` for each in the same step. Do not treat it as a login
+  problem and never re-run `auth export` for it.
 - `muse_raw` is disabled unless `MUSE_MCP_ENABLE_RAW=1`. Prefer the named tools.
 
 ## 4. Running a video ad (shot runner)

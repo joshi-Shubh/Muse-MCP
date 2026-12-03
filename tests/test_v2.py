@@ -163,6 +163,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.out = os.path.join(self.tmp, "out")
+        # These tests are about one account: never let a real accounts file on this PC change them.
+        self._accounts_file = os.environ.get("MUSE_ACCOUNTS_FILE")
+        os.environ["MUSE_ACCOUNTS_FILE"] = os.path.join(self.tmp, "no-accounts.json")
         os.environ["MUSE_DOWNLOAD_DIR"] = self.out
         os.environ.pop("MUSE_DOWNLOAD_MAX_BYTES", None)
         cookies = Path(self.tmp) / "cookies.txt"
@@ -174,6 +177,10 @@ class Base(unittest.TestCase):
         )
 
     def tearDown(self):
+        if self._accounts_file is None:
+            os.environ.pop("MUSE_ACCOUNTS_FILE", None)
+        else:
+            os.environ["MUSE_ACCOUNTS_FILE"] = self._accounts_file
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def finish(self, snap, timeout=120):

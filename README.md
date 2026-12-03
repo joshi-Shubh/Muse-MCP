@@ -8,16 +8,19 @@ It has three layers:
 
 | Layer | What it does |
 | --- | --- |
-| **Core tools** (6) | Send messages, read chats and the feed, list side chats, call one validated gateway route (off by default). |
+| **Core tools** (8) | Send messages, read chats and the feed, list side chats, list the Muse accounts, wake a sleeping Muse VM, call one validated gateway route (off by default). |
 | **Media layer** (6) | When Muse makes an image or video, find the file in the chat and save it to your PC: lossless PNG for images, nothing overwritten, a manifest and a usage log. |
 | **Shot runner** (6) | Reads a prompt file for a video ad (references, keyframes, clips), runs one shot at a time in the project's own Muse chat, records every take, enforces approval gates and recovers late files. |
+
+One connection can serve any number of Muse accounts: every tool takes `account`, and each account has its own login,
+downloads and projects (see [docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md)).
 
 Muse's gateway is an internal, unversioned API and can change without notice. If calls suddenly fail across the
 board, re-derive behaviour from a current Muse web bundle (see `docs/PROTOCOL.md`) instead of guessing.
 
 ## Status
 
-- 154 automated tests pass on Linux (2 more need a real prompt file and are skipped without one), using mocked
+- 218 automated tests pass on Linux (2 more need a real prompt file and are skipped without one), using mocked
   gateways and a simulated Muse. `.github/workflows/tests.yml` runs them on Linux, Windows and macOS for every push.
 - **Not yet proven against the real Muse:** generated reference images, a keyframe with two references, clips that
   inherit references, a whole ad through the queue, late-file recovery after a real timeout, the `user_ok` retake path.
@@ -68,6 +71,28 @@ step 3. Cookies are stored in `~/.config/muse-cli/cookies.txt` (mode 0600; on Wi
 `MUSE_CONFIG_DIR` to use another folder. Access and gateway tokens are fetched per connection and never stored. A
 manual Netscape or `name=value; ...` cookie file also works if it contains `hatch_sess`.
 
+## Several Muse accounts
+
+Set up an accounts file and one connection works with all of them. Add each account, save its login, and pin it:
+
+```powershell
+muse-mcp accounts add main --config-dir "$HOME\.config\muse-cli" --download-dir "$HOME\muse-downloads" --legacy
+muse-mcp accounts add second
+muse-mcp auth export --account second       # log in to that account in Chrome first
+muse-mcp accounts check --pin
+```
+
+The `main` line adopts the folders a single-account setup already uses (the defaults shown; if you set
+`MUSE_CONFIG_DIR` or `MUSE_DOWNLOAD_DIR`, use those folders instead), so its login, downloads and `--legacy` projects carry
+over. On macOS or Linux write `$HOME/.config/muse-cli` and `$HOME/muse-downloads`. Type folder names for real: text in
+`<angle brackets>` is never pasteable, and PowerShell rejects it.
+
+With two or more accounts every tool call must say `account="<name>"`; a call that does not gets an error listing the
+names. Folders, download records, usage logs, jobs and project folders are separate for each account, a project belongs
+to the account that imported it, and a pinned account refuses a login that turns out to be a different Muse account.
+Without an accounts file the server works exactly as a single-account server. Full guide:
+[docs/MULTI_ACCOUNT.md](docs/MULTI_ACCOUNT.md).
+
 ## Connect an MCP client
 
 The client starts the server as a child process. For Claude Desktop add this to `claude_desktop_config.json`
@@ -98,6 +123,8 @@ form. All `env` keys are optional (see Configuration).
 
 | Tool | Purpose |
 | --- | --- |
+| `muse_accounts(check=false)` | The Muse accounts this server can use and whether each has a login. `check=true` logs in to each and shows its Muse id, chat count and unread count. |
+| `muse_wake(wait_seconds=45)` | Wake a sleeping Muse VM and wait until it accepts connections. Every other tool already does this by itself; use it to warm an account up before work. |
 | `muse_status(raw=false)` | Authentication, a compact VM health summary, identity, session count, unread state. `raw=true` returns Muse's full health payload (about 90 KB). |
 | `muse_threads(include_archived=false)` | Side chats with `session_id`, title, pinned/archived flags. |
 | `muse_send(message, thread=None, wait_seconds=90, fire_and_forget=false)` | Send to the main chat or a side chat (session ID or alias) and wait for the genuine reply. A timeout confirms the message was sent; it never cancels Muse's task. |
@@ -127,8 +154,18 @@ form. All `env` keys are optional (see Configuration).
 | `muse_stage_approve(project, stage, user_quote="", approved=true)` | Open a gate with the user's own words. |
 | `muse_shots_status(project)` | The whole project, with the next step. |
 
-Every failure returns a structured `code` and message, for example `AUTH_REQUIRED`, `VM_UNAVAILABLE`, `TIMEOUT`,
-`CHAT_BUSY`, `STOP_REFS`, `TAKE_EXISTS`. The full list is in `docs/DEVELOPER_GUIDE.pdf` (section 12).
+Every tool except `muse_accounts` also takes `account` (the Muse account to use; required when several are set up).
+Every failure returns a structured `code` and message, for example `AUTH_REQUIRED`, `VM_UNAVAILABLE`, `VM_NOT_READY`, `TIMEOUT`,
+`CHAT_BUSY`, `STOP_REFS`, `TAKE_EXISTS`, `ACCOUNT_REQUIRED`, `ACCOUNT_MISMATCH`. The full list is in `docs/DEVELOPER_GUIDE.pdf` (section 12).
+
+## When Muse is asleep
+
+A Muse VM goes to sleep when Muse is closed, and while it sleeps its gateway refuses connections with a `502`. Every tool
+(including background jobs) now notices that, asks Muse to wake the VM, and retries every few seconds for up to
+`MUSE_WAKE_WAIT_SECONDS` (default 45), so a call made against a sleeping VM usually just takes longer. If the VM is
+still warming up after that, the call returns `VM_NOT_READY` with `retry_after_seconds`: repeat the same call, or run
+`muse_wake` (or `muse-mcp wake --account NAME`). `muse_accounts(check=true)` only looks: a sleeping account shows as
+`asleep` and is not woken. If an account never comes up, open Muse in a browser once; that is the other way to wake it.
 
 ## Making an ad
 
@@ -146,13 +183,15 @@ needs `user_ok=`, the user's own words. The prompt-file format, gates and recove
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MUSE_CONFIG_DIR` | `~/.config/muse-cli` | Folder of `cookies.txt` and `config.json`. |
+| `MUSE_ACCOUNTS_FILE` | `~/.config/muse-mcp/accounts.json` | The accounts file. Without it the server is single-account. |
+| `MUSE_CONFIG_DIR` | `~/.config/muse-cli` | Folder of `cookies.txt` and `config.json` (single-account mode only; each account has its own `config_dir`). |
 | `MUSE_VM_ID`, `MUSE_NODE_ID` | auto | Use a specific VM or device id. |
 | `MUSE_MCP_ENABLE_RAW` | off | `1` enables `muse_raw`. |
 | `MUSE_DOWNLOAD_DIR` | `~/muse-downloads` | Byte-exact originals, `.muse_manifest.json`, `muse_usage_log.jsonl`. |
 | `MUSE_DOWNLOAD_MAX_BYTES` | `0` (no limit) | Refuse larger files. |
 | `MUSE_PROJECTS_ROOT` | the download folder | Root for project folders, `dest` and `attach` paths. |
-| `MUSE_MAX_JOBS` | `3` | Most generate jobs at once. |
+| `MUSE_MAX_JOBS` | `3` | Most generate jobs at once (for each account). |
+| `MUSE_WAKE_WAIT_SECONDS` | `45` | How long a call waits for a sleeping VM after asking Muse to wake it (0 = do not wake, report `VM_NOT_READY` at once; at most 120). |
 
 `config.json` in the config folder may hold `node_id`, `vm_id`, `enable_raw` and `aliases`
 (`{"aliases": {"name": "session-id"}}`) so a side chat can be addressed by name.
@@ -170,7 +209,7 @@ needs `user_ok=`, the user's own words. The prompt-file format, gates and recove
 ## Development
 
 ```bash
-python -m unittest discover -s tests          # 154 tests, no Muse account needed (about 70-80 s)
+python -m unittest discover -s tests          # 218 tests, no Muse account needed (about 70-80 s)
 muse-mcp doctor                               # after authenticating
 python scripts/smoke_test.py                  # read-only live check
 ```
@@ -185,8 +224,10 @@ skipped (the rest of each test still runs). Turn on Developer Mode to run them.
 ## Layout
 
 ```text
-muse_mcp/server.py     FastMCP app and the six core tools
+muse_mcp/server.py     FastMCP app, the six core tools, muse_accounts and muse_wake
 muse_mcp/client.py     core client: status, threads, send, history, feed, raw, redaction
+muse_mcp/accounts.py   accounts file, choosing the account for a call, per-account listing and check
+muse_mcp/accounts_cli.py  `muse-mcp accounts add | list | check | remove`
 muse_mcp/config.py     config folder, node id, chat aliases
 muse_mcp/download.py   media layer: downloader, jobs, chat guard, attachments, usage log
 muse_mcp/shots.py      shot runner: prompt parser, shots.json, messages, review, approval, recovery
@@ -202,6 +243,7 @@ tests/                 unit tests with mocked gateways
 - [`docs/DEVELOPER_GUIDE.pdf`](docs/DEVELOPER_GUIDE.pdf): clone to first ad, architecture, every tool, errors, testing, troubleshooting.
 - [`docs/GENERAL_OVERVIEW.pdf`](docs/GENERAL_OVERVIEW.pdf): plain-language overview for non-developers.
 - [`docs/SHOT_RUNNER.md`](docs/SHOT_RUNNER.md): prompt-file format, gates, recovery.
+- [`docs/MULTI_ACCOUNT.md`](docs/MULTI_ACCOUNT.md): using several Muse accounts with one connection.
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md): reverse-engineered gateway notes.
 
 ## Credits and licence

@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.3.1
+
+A sleeping Muse VM no longer ends a call with a vague `GATEWAY_ERROR`.
+
+- **Auto-wake.** When the gateway refuses a connection with a 502/503/504 (the VM is asleep or warming up), the client
+  asks Muse to wake it (`POST /api/hatch/vm/wake`, as the Muse web app does) and retries every 5 seconds for up to
+  `MUSE_WAKE_WAIT_SECONDS` (default 45, `0` turns waking off, at most 120). It covers every tool, including background
+  jobs and reconnects in the middle of a job. A bad login or a bad request is never retried or mistaken for sleep.
+- **`VM_NOT_READY`** replaces `GATEWAY_ERROR` when the VM is still not up after the wait: it says so, includes
+  `retry_after_seconds` and what Muse answered to the wake request (`wake_response`, redacted), and the same call can
+  simply be repeated.
+- **`muse_wake(wait_seconds=45, account=None)`**: wake an account and wait until it is connected; tells whether it had
+  been asleep. `muse-mcp wake [--wait SECONDS] --account NAME` does the same from the command line (and now waits;
+  it used to send one request and print the answer).
+- `muse_accounts(check=true)` and `muse-mcp accounts check` only look: a sleeping account shows as `asleep` / `ASLEEP`
+  with the command that wakes it, instead of a failed login.
+- Checked once against a live sleeping VM: the wake request answers HTTP 200 `{"status": "wake_requested"}` and the VM
+  accepted connections about 18 seconds later. That is one sample, so the 45 second default is a margin, not a measured limit.
+
+## 0.3.0
+
+One connection can now serve any number of Muse accounts. Without an accounts file nothing changes.
+
+- **`accounts.json`** (default `~/.config/muse-mcp/accounts.json`, or `MUSE_ACCOUNTS_FILE`) lists the accounts. Each has its
+  own login folder, download folder and projects root. It is read on every call, so adding an account needs no restart.
+- **Every tool takes `account`** (all but the new `muse_accounts`). With two or more accounts a call must name one, or it
+  returns `ACCOUNT_REQUIRED` with the names; there is no hidden default. Dictionary results say which account answered.
+  The six core tools are now `async` and run in worker threads, so a long `muse_send` on one account no longer holds up
+  calls for another.
+- **New tool `muse_accounts(check=false)`**: lists the accounts; `check=true` logs in to each in parallel and reports its
+  Muse id, chat count and unread count, and flags two names that share one login.
+- **Accounts cannot mix.** Each account has its own download record (`.muse_manifest.json`; Muse file paths repeat between
+  accounts, so a shared one could hand back another account's file) and usage log. Background jobs keep the account they
+  started for. `MUSE_MAX_JOBS` counts each account on its own. A shot project is tied to the account that imported it
+  (`ACCOUNT_MISMATCH` for any other); projects from before accounts are claimed by `legacy_account`, or by first use when
+  they have no takes (`ACCOUNT_UNBOUND` otherwise). `muse_job_status` lists and guards by account.
+- **A swapped login is refused.** `muse-mcp accounts check --pin` records each account's Muse id. After that a login that
+  belongs to a different Muse account fails with `ACCOUNT_MISMATCH` before anything is sent, and `auth export` restores the
+  previous login instead of keeping the wrong one. (An `auth export` without naming the account used to overwrite the
+  single login with whatever account Chrome was on.)
+- **Command line.** `--account NAME` works on every command (anywhere on the line); with several accounts a command
+  without it refuses to run. New `muse-mcp accounts add | list | check [--pin] | remove`. Messages that ask you to log in
+  again name the account.
+- With an accounts file `MUSE_VM_ID` and `MUSE_NODE_ID` are ignored (one shared value would point every account at the same
+  VM), and a `cookies_file` entry inside an account's `config.json` cannot point at another account's login.
+- New `docs/MULTI_ACCOUNT.md`, a section in `docs/SETUP_GUIDE.md`, runbook and README updates.
+- 64 new tests (218 in total), including a real stdio run with two accounts. The older tests are now immune to an
+  accounts file on the machine running them.
+
 ## 0.2.3
 
 - **Windows login export: decoding fixed.** After the 0.2.2 fix, `muse-mcp auth export` stopped with

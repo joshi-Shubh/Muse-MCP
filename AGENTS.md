@@ -7,6 +7,7 @@ internal, unversioned gateway directly. Protocol drift is expected: handle it by
 web bundle (see `docs/PROTOCOL.md`), never by inventing payloads or crypto modes.
 
 Three layers: core tools (`server.py`, `client.py`), the media layer (`download.py`) and the shot runner (`shots.py`).
+Several Muse accounts are supported through `accounts.py` (see below).
 The command-line client (`cli.py`) and transport (`muse.py`) sit at the repository root and are also reachable as
 `muse-mcp <command>` through `muse_mcp/cli.py`.
 
@@ -27,6 +28,16 @@ The command-line client (`cli.py`) and transport (`muse.py`) sit at the reposito
 - Keep one logical frame consumer per Noise connection and never share a `Gateway` across concurrent calls.
 - Tools are `async` and run blocking work with `asyncio.to_thread`. Background work uses threads guarded by
   `_JOBS_LOCK`; one generate job per chat (`_claim_slot`), at most `MUSE_MAX_JOBS` overall.
+- Accounts: `accounts.py` reads `accounts.json` (absent = single-account mode, behaviour unchanged). Every tool takes
+  `account` and runs through `accounts.call(account, fn)`, which picks the account and runs `fn` in a worker thread with it
+  in a context variable (`accounts.current()`). Everything per-account reads that variable: `config.load_config`,
+  `download.download_dir/projects_root` (so the manifest and usage log too), `_new_job`, `_claim_slot`, `shots._check_account`.
+  Threads you start must copy the context (`download._spawn` does). Never read `MUSE_DOWNLOAD_DIR`, `MUSE_PROJECTS_ROOT` or
+  `MUSE_CONFIG_DIR` directly in new code: go through those helpers. Muse file paths repeat between accounts, so a download
+  record shared by two accounts would be a data bug.
+- Every connection goes through `MuseClient._open_gateway` (via `_gateway`), which is where a sleeping VM (HTTP 502/503/504,
+  `muse.vm_not_ready`) is woken and waited for (`MUSE_WAKE_WAIT_SECONDS`). Do not open a `Gateway` anywhere else, and do not
+  retry `VMNotReady` in a loop: it has already waited. A read-only look (`accounts._probe`) passes `wake_wait=0`.
 - `shots.json` is changed only through `shots._mutate` (re-entrant lock, temp file plus `os.replace`).
 - Output stays inside `MUSE_PROJECTS_ROOT` or the download folder; paths that escape are refused. Never overwrite a
   file and never delete one (a re-made take moves its old file to `_superseded/`).
@@ -39,7 +50,7 @@ The command-line client (`cli.py`) and transport (`muse.py`) sit at the reposito
 
 ```bash
 uv venv && uv pip install --python .venv/bin/python -r requirements.txt -e .
-python -m unittest discover -s tests          # 154 tests, mocked Muse, about 70-80 s
+python -m unittest discover -s tests          # 218 tests, mocked Muse, about 70-80 s
 python tests/test_shots.py FullProjectTests   # one class (run the file by path)
 muse-mcp doctor                               # needs auth: muse-mcp auth export
 python scripts/smoke_test.py                  # read-only live check
@@ -49,6 +60,8 @@ On Windows the interpreter is `.venv\Scripts\python.exe`.
 
 ## Testing
 
+`tests/test_accounts.py` covers several accounts (isolation, binding, the login guard, the command line, the stdio tool
+layer); tests that call tools must not see a real accounts file, so `Base.setUp` points `MUSE_ACCOUNTS_FILE` at a missing file.
 `tests/test_mcp.py`, `tests/test_muse.py` and `tests/test_cli.py` cover the core and the command-line client; `tests/test_v2.py` the media layer; `tests/test_shots.py`
 the shot runner, including whole-ad load tests against a simulated Muse. There is no automated live integration
 test, so do not claim live coverage. Tests that need a real prompt file use the `MUSE_TEST_V9B_FILE` environment

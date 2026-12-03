@@ -15,8 +15,8 @@ process (Claude Desktop) stays open. Every finished job also appends one line
 to muse_usage_log.jsonl in the download folder.
 """
 
-import asyncio
 import base64
+import contextvars
 import copy
 import json
 import os
@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from cli import is_reply
 from muse import AuthError, GatewayError
 
+from . import accounts
 from .client import MCPInputError, _error, _event_row, _exception_error, redact
 from .config import resolve_thread
 
@@ -56,6 +57,10 @@ DELIVERY_NOTE = (
 # --------------------------------------------------------------------------
 
 def download_dir() -> str:
+    """The download folder: the current account's own when accounts are set up, else MUSE_DOWNLOAD_DIR."""
+    acct = accounts.current()
+    if acct is not None:
+        return acct.download_dir
     return os.path.expanduser(os.environ.get("MUSE_DOWNLOAD_DIR", "~/muse-downloads"))
 
 
@@ -69,8 +74,19 @@ def max_bytes() -> int:
 
 def projects_root() -> str:
     """Folders chosen with `dest` must stay inside this root (default: the download folder)."""
+    acct = accounts.current()
+    if acct is not None:
+        return acct.projects_root
     raw = os.environ.get("MUSE_PROJECTS_ROOT", "").strip()
     return os.path.expanduser(raw) if raw else download_dir()
+
+
+def projects_root_is_set() -> bool:
+    """True when the projects root was chosen (for the account, or with MUSE_PROJECTS_ROOT) and not just the download folder."""
+    acct = accounts.current()
+    if acct is not None:
+        return acct.projects_root_explicit
+    return bool(os.environ.get("MUSE_PROJECTS_ROOT", "").strip())
 
 
 def usage_log_file() -> str:
@@ -101,7 +117,7 @@ def resolve_dest(dest: Optional[str]) -> str:
     if not isinstance(dest, str):
         raise MCPInputError("dest must be a folder path as text")
     root = projects_root()
-    if os.environ.get("MUSE_PROJECTS_ROOT", "").strip() and not os.path.isdir(root):
+    if projects_root_is_set() and not os.path.isdir(root):
         raise MCPInputError("MUSE_PROJECTS_ROOT does not exist: " + root)
     text = dest.strip().replace("\\", "/")
     if _BAD_CHARS.search(text):
@@ -564,6 +580,9 @@ def _new_job(kind: str, **fields: Any) -> Dict[str, Any]:
         "_first_file": None,
         **fields,
     }
+    acct = accounts.current()
+    if acct is not None:
+        job["account"] = acct.name
     with _JOBS_LOCK:
         _JOBS[job["job_id"]] = job
         _DONE[job["job_id"]] = threading.Event()
@@ -638,7 +657,8 @@ def _spawn(job: Dict[str, Any], target: Callable[..., None], *args: Any) -> None
             if job["state"] == "running":
                 _finish(job, "done", stage="done")
 
-    threading.Thread(target=runner, daemon=True, name=f"muse-{job['kind']}-{job['job_id']}").start()
+    ctx = contextvars.copy_context()      # the job keeps the account it was started for
+    threading.Thread(target=ctx.run, args=(runner,), daemon=True, name=f"muse-{job['kind']}-{job['job_id']}").start()
 
 
 def _wait(job: Dict[str, Any], wait_seconds: Any) -> Dict[str, Any]:
@@ -749,6 +769,12 @@ def resolve_chat(handle: GatewayHandle, thread: Optional[str]) -> Optional[str]:
 # sequence baseline, so two jobs in one chat would mix each other's files.
 _SCOPE_LOCK = threading.Lock()
 _ACTIVE_SCOPES: Dict[str, str] = {}
+_SCOPE_ACCOUNT: Dict[str, Optional[str]] = {}      # which account holds each active chat (None: single-account mode)
+
+
+def _account_name() -> Optional[str]:
+    acct = accounts.current()
+    return acct.name if acct is not None else None
 
 
 def _claim_scope(key: str, job_id: str) -> Optional[str]:
@@ -757,18 +783,24 @@ def _claim_scope(key: str, job_id: str) -> Optional[str]:
         if other and other != job_id:
             return other
         _ACTIVE_SCOPES[key] = job_id
+        _SCOPE_ACCOUNT[key] = _account_name()
         return None
 
 
 def _claim_slot(key: str, job_id: str) -> Optional[Dict[str, Any]]:
-    """Claim this chat and a global slot. None = claimed; otherwise why not."""
+    """Claim this chat and a slot for this account (MUSE_MAX_JOBS applies to each account on its own).
+    None = claimed; otherwise why not."""
+    name = _account_name()
     with _SCOPE_LOCK:
         other = _ACTIVE_SCOPES.get(key)
         if other and other != job_id:
             return {"reason": "chat", "other": other}
-        if key not in _ACTIVE_SCOPES and len(_ACTIVE_SCOPES) >= max_jobs():
-            return {"reason": "cap", "other": None}
+        if key not in _ACTIVE_SCOPES:
+            running = sum(1 for k in _ACTIVE_SCOPES if _SCOPE_ACCOUNT.get(k) == name)
+            if running >= max_jobs():
+                return {"reason": "cap", "other": None}
         _ACTIVE_SCOPES[key] = job_id
+        _SCOPE_ACCOUNT[key] = name
         return None
 
 
@@ -776,6 +808,7 @@ def _release_scope(key: str, job_id: str) -> None:
     with _SCOPE_LOCK:
         if _ACTIVE_SCOPES.get(key) == job_id:
             del _ACTIVE_SCOPES[key]
+            _SCOPE_ACCOUNT.pop(key, None)
 
 
 # ---- attachments (reference images sent with a prompt) -----------------------
@@ -1252,16 +1285,26 @@ def tool_usage(limit: Any) -> Dict[str, Any]:
 
 
 def tool_status(job_id: Optional[str], wait_seconds: Any) -> Dict[str, Any]:
+    current = accounts.current()          # set when the caller named an account: then only that account's jobs show
     if job_id is None:
         with _JOBS_LOCK:
             jobs = sorted(_JOBS.values(), key=lambda j: j["_started"], reverse=True)
-            rows = [{"job_id": j["job_id"], "kind": j["kind"], "state": j["state"], "stage": j.get("stage"),
-                     "files": len([f for f in j["files"] if f.get("ok")])} for j in jobs]
+            if current is not None:
+                jobs = [j for j in jobs if j.get("account") == current.name]
+            rows = []
+            for j in jobs:
+                row = {"job_id": j["job_id"], "kind": j["kind"], "state": j["state"], "stage": j.get("stage"),
+                       "files": len([f for f in j["files"] if f.get("ok")])}
+                if j.get("account"):
+                    row["account"] = j["account"]
+                rows.append(row)
         return {"ok": True, "jobs": rows}
     with _JOBS_LOCK:
         job = _JOBS.get(str(job_id))
     if job is None:
         return _error("UNKNOWN_JOB", "No such job. Jobs are kept only while the Muse MCP server process runs.")
+    if current is not None and job.get("account") not in (None, current.name):
+        return _error("ACCOUNT_MISMATCH", f"Job {job_id} belongs to account {job.get('account')!r}, not {current.name!r}.")
     try:
         _number(wait_seconds, "wait_seconds")
     except Exception as exc:
@@ -1272,7 +1315,8 @@ def tool_status(job_id: Optional[str], wait_seconds: Any) -> Dict[str, Any]:
 def register_download(mcp: Any, get_client: Any) -> None:
     @mcp.tool()
     async def muse_download(path: str, wait_seconds: float = 60, force: bool = False,
-                            dest: Optional[str] = None, save_as: Optional[str] = None) -> Dict[str, Any]:
+                            dest: Optional[str] = None, save_as: Optional[str] = None,
+                            account: Optional[str] = None) -> Dict[str, Any]:
         """Save one Muse VM file (image, video, audio, any size) onto this PC.
 
         Pass the path Muse reported, e.g. workspace/imagine_media/NAME.webp (a
@@ -1285,8 +1329,9 @@ def register_download(mcp: Any, get_client: Any) -> None:
         inside it); default is the download folder. save_as: new file name only;
         a missing extension is added, and a webp image can be saved as .jpg or .png
         when Pillow is installed. Existing files are never overwritten.
+        account: which Muse account to use; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_download, get_client(), path, wait_seconds, force, dest, save_as)
+        return await accounts.call(account, lambda: tool_download(get_client(), path, wait_seconds, force, dest, save_as))
 
     @mcp.tool()
     async def muse_generate(
@@ -1301,6 +1346,7 @@ def register_download(mcp: Any, get_client: Any) -> None:
         save_as: Optional[str] = None,
         attach: Optional[List[str]] = None,
         queue_minutes: float = 0,
+        account: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Ask Muse to create images/video/audio, then download every finished file automatically.
 
@@ -1321,11 +1367,12 @@ def register_download(mcp: Any, get_client: Any) -> None:
         each) inside MUSE_PROJECTS_ROOT or the download folder, sent with the prompt as
         reference images the way Muse's own Attach button does. Say in the prompt what
         each is for.
+        account: which Muse account to use; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(
-            tool_generate, get_client(), prompt, thread, wait_seconds, max_wait_minutes,
+        return await accounts.call(account, lambda: tool_generate(
+            get_client(), prompt, thread, wait_seconds, max_wait_minutes,
             settle_seconds, idle_seconds, add_delivery_note, dest, save_as, attach, queue_minutes,
-        )
+        ))
 
     @mcp.tool()
     async def muse_collect(
@@ -1335,43 +1382,49 @@ def register_download(mcp: Any, get_client: Any) -> None:
         wait_seconds: float = 60,
         force: bool = False,
         dest: Optional[str] = None,
+        account: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Download media files Muse announced in recent chat history that are not saved yet.
 
         Use this for files made by long Muse tasks, or when muse_generate timed out.
         Scans the last `limit` events (after since_seq) and skips files already saved.
         dest: as for muse_download.
+        account: which Muse account to use; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_collect, get_client(), thread, since_seq, limit, wait_seconds, force, dest)
+        return await accounts.call(account, lambda: tool_collect(get_client(), thread, since_seq, limit, wait_seconds, force, dest))
 
     @mcp.tool()
-    async def muse_job_status(job_id: Optional[str] = None, wait_seconds: float = 0) -> Dict[str, Any]:
+    async def muse_job_status(job_id: Optional[str] = None, wait_seconds: float = 0,
+                              account: Optional[str] = None) -> Dict[str, Any]:
         """Check a background download/generate/collect job; without job_id, list all jobs.
 
         wait_seconds (max 120) waits for the job to finish before answering. A finished
         job lists each file with saved_to, bytes and any per-file error. elapsed_seconds
         stops at the moment the job finished.
+        account: optional; with it, only that account's jobs are listed (and a job from another account is refused).
         """
-        return await asyncio.to_thread(tool_status, job_id, wait_seconds)
+        return await accounts.call(account, lambda: tool_status(job_id, wait_seconds), required=False)
 
     @mcp.tool()
-    async def muse_new_chat(title: str) -> Dict[str, Any]:
+    async def muse_new_chat(title: str, account: Optional[str] = None) -> Dict[str, Any]:
         """Get (or create) a separate Muse chat with this exact title and return its session_id.
 
         Use one chat per project so takes and files never mix. If a non-archived chat
         with the same title exists it is reused, so calling this twice is safe. Pass the
         title or the session_id as `thread` to muse_generate.
+        account: which Muse account to use; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_new_chat, get_client(), title)
+        return await accounts.call(account, lambda: tool_new_chat(get_client(), title))
 
     @mcp.tool()
-    async def muse_usage_log(limit: int = 20) -> Dict[str, Any]:
+    async def muse_usage_log(limit: int = 20, account: Optional[str] = None) -> Dict[str, Any]:
         """Show how long Muse jobs took: per-kind timing summary plus the most recent jobs.
 
         Every finished job is logged to muse_usage_log.jsonl in the download folder with
-        seconds_to_first_file (the real generation time) and seconds_total.
+        seconds_to_first_file (the real generation time) and seconds_total. Each account keeps its own log.
+        account: which Muse account to use; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_usage, limit)
+        return await accounts.call(account, lambda: tool_usage(limit))
 
     try:        # the shot runner is optional: a problem there must never take the download tools down
         from .shots import register_shots

@@ -62,8 +62,13 @@ chat / feed / goals / ideas / sessions / ...
   itself carries only the send echo, then ends.
 - `/api/session` can return 200 `{"status":"unavailable",
   "vm_resolution_issue":{"kind":"retryable"}}` while the VM restarts. The
-  client raises a clean error (not KeyError); retry, or wake a known VM id
-  via `MUSE_VM_ID=<id> muse-cli wake`.
+  client raises a clean error (not KeyError); retry, or wake the VM with
+  `muse-mcp wake` (`POST /api/hatch/vm/wake`, body `{vm_id, retry_count}`).
+- A sleeping VM refuses the gateway WebSocket upgrade with HTTP 502 (503/504 are treated the same way). `muse.vm_not_ready`
+  recognises it; `MuseClient` then sends the wake request, retries the connection every 5 s (repeating the wake every
+  20 s with a rising `retry_count`) for `MUSE_WAKE_WAIT_SECONDS`, and ends with `VM_NOT_READY`. The wake answer is passed
+  on (redacted) as `wake_response`. Seen live once: HTTP 200 `{"status": "wake_requested"}`, and the gateway accepted
+  connections about 18 s later (one sample, not a measured limit).
 - Concurrent `_read_frame` calls from two threads split frames and corrupt
   the stateful Noise decrypt (fatal BAD_DECRYPT). `Gateway` serializes
   receives with a lock as a backstop, but callers must still keep exactly

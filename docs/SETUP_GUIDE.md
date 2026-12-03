@@ -40,10 +40,10 @@ Do not use Desktop, Documents or OneDrive for this folder. Use a short path with
 **Option B (if you already use Git)**
 
 ```powershell
-git clone <REPOSITORY-LINK> C:\muse-mcp
+git clone https://github.com/joshi-Shubh/Muse-MCP.git C:\muse-mcp
 ```
 
-Replace `<REPOSITORY-LINK>` with the link from the green **Code** button.
+If Git asks you to sign in, use a GitHub account that has been given access to the repository.
 
 ## Step 2. Open PowerShell in that folder
 
@@ -213,6 +213,26 @@ That one sends a real request to your Muse agent.
 - After you change the config file or update the program, quit Claude Desktop completely and open it again.
 - Files Muse makes are saved into your downloads folder (`C:\muse-downloads`) and nothing is overwritten.
 
+## Using more than one Muse account (optional)
+
+Skip this if you have one Muse account. If you have several, one connection can use all of them: you tell Claude which
+account to use for each request, and each account keeps its own login, downloads and projects.
+
+In PowerShell, in the `muse-mcp` folder (use the same `.venv\Scripts\muse-mcp.exe` you used before if `muse-mcp` is not
+found):
+
+1. Add the account you already use. Give it the folders you use now, so nothing moves:
+   `muse-mcp accounts add main --config-dir C:\Users\YOU\.config\muse-cli --download-dir C:\muse-downloads --projects-root C:\muse-projects --legacy`
+2. Add each other account (any name you like, no spaces): `muse-mcp accounts add second`
+3. Log in to that other Muse account in Chrome, keep its muse.ai tab open, then save its login:
+   `muse-mcp auth export --account second`
+4. Check them all: `muse-mcp accounts check --pin`. Every account should say **OK**, and each shows a different `vm`
+   number. If two accounts show the same number, one of them is logged in to the wrong Muse account: repeat step 3 for it.
+5. Quit Claude Desktop completely and open it again.
+
+Then ask Claude things like "use the second account and ...". If you do not say which, Claude is told which names exist
+and must ask or choose; nothing is sent by guesswork. The full guide is in `docs/MULTI_ACCOUNT.md`.
+
 ## How to update later
 
 - **If you used Git (Option B):** open PowerShell in `C:\muse-mcp` and type `git pull`, then the last two commands of
@@ -229,6 +249,7 @@ That one sends a real request to your Muse agent.
 | `running scripts is disabled on this system` (when installing agent-browser) | Windows blocks the npm script | Use `npm.cmd i -g agent-browser`. |
 | `auth export requires agent-browser` | Step 5 is missing or this window is old | Do Step 5, then open a new PowerShell. |
 | `no muse.ai tab open in Chrome` | Chrome has no muse.ai tab | Open <https://muse.ai/> in Chrome, click that tab, run the command again. |
+| `error: Several Muse accounts are set up, so say which one: add --account NAME` | You set up more than one account and ran a command without naming one | Add `--account NAME` to the command, for example `muse-mcp doctor --account main`. |
 | `UnicodeDecodeError: 'charmap' codec can't decode byte` or `TypeError: the JSON object must be str` when you run `auth export` | You have a version older than 0.2.3. Chrome's tab list holds a character that older versions could not read on Windows | Download the latest version (see **How to update later**) and run `auth export` again. |
 | `FileNotFoundError: [WinError 2]` when you run `auth export` | You have a version older than 0.2.2, which could not start the npm program `agent-browser` on Windows | Download the latest version (see **How to update later**), redo Step 4, and run `auth export` again. |
 | `cookie export failed` | Remote debugging is off, or the Chrome question was not answered in time | Do Step 6, part 2 again, run the command, and click **Allow** quickly. |
@@ -236,7 +257,8 @@ That one sends a real request to your Muse agent.
 | `doctor` shows an authentication error, or says the cookies file is empty | The saved login is missing or expired | Repeat Step 6. |
 | Claude Desktop does not list **muse** | The config file has a typo, a wrong path, or Claude was not fully restarted | Check the `\\` and commas, check the `command` path exists, then quit Claude from the tray icon and open it again. |
 | Claude says a muse tool failed | The reason is in the log | In PowerShell: `notepad "$env:APPDATA\Claude\logs\mcp-server-muse.log"` |
-| `VM_UNAVAILABLE` | Your Muse agent is asleep or restarting | Wait a minute and try again. |
+| `VM_UNAVAILABLE` | Muse could not say which agent is yours right now (it is restarting) | Wait a minute and try again. |
+| `VM_NOT_READY` (or a `502`) | Your Muse agent is asleep, or still warming up. The tools already asked it to wake and waited about 45 seconds | Ask Claude to try the same thing again, or to wake it first (the `muse_wake` tool). If it never comes up, open <https://muse.ai/> in your browser once. |
 
 ## macOS (short version)
 

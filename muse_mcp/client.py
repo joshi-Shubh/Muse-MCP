@@ -9,8 +9,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from cli import is_reply
-from muse import AuthError, Gateway, GatewayError, ROUTES, VMUnavailableError, load_cookies
+from muse import AuthError, Gateway, GatewayError, ROUTES, VMUnavailableError, load_cookies, vm_not_ready, wake_vm
 
+from . import accounts
+from .accounts import AccountMismatch
 from .config import load_config, resolve_thread
 
 
@@ -29,6 +31,40 @@ _BEARER = re.compile(r"(?i)(Bearer\s+)[^\s,;]+")
 
 class MCPInputError(ValueError):
     """An invalid MCP argument that should be returned as structured data."""
+
+
+# A sleeping Muse VM refuses the gateway connection (HTTP 502). The client wakes it and retries for a while, so a
+# call made while the VM sleeps usually just takes longer. Kept under a typical MCP tool timeout on purpose: when the
+# VM is still warming up after this, the call ends with VM_NOT_READY and the same call can simply be repeated.
+DEFAULT_WAKE_WAIT = 45.0
+MAX_WAKE_WAIT = 120.0
+WAKE_POLL_SECONDS = 5.0       # how often the connection is retried while waiting
+WAKE_REPEAT_SECONDS = 20.0    # how often the wake request itself is repeated while waiting
+
+
+def wake_wait_seconds() -> float:
+    """MUSE_WAKE_WAIT_SECONDS: how long a call waits for a sleeping VM (0 = never wake, report it at once)."""
+    raw = os.environ.get("MUSE_WAKE_WAIT_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_WAKE_WAIT
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_WAKE_WAIT
+    if value != value:                      # NaN
+        return DEFAULT_WAKE_WAIT
+    return max(0.0, min(value, MAX_WAKE_WAIT))
+
+
+class VMNotReady(Exception):
+    """The Muse VM refused the connection (asleep or warming up) and did not come up within the wait."""
+
+    def __init__(self, message: str, waited: float = 0.0, wake_requested: bool = False,
+                 wake: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.waited = waited
+        self.wake_requested = wake_requested
+        self.wake = wake
 
 
 def _redact_text(value: str) -> str:
@@ -60,15 +96,27 @@ def _error(code: str, message: str, **extra: Any) -> Dict[str, Any]:
 
 
 def _auth_error() -> Dict[str, Any]:
+    acct = accounts.current()
+    command = f"muse-mcp auth export --account {acct.name}" if acct is not None else "muse-mcp auth export"
+    who = f" for account {acct.name!r}" if acct is not None else ""
     result = _error(
         "AUTH_REQUIRED",
-        "Muse authentication has expired or is missing. Run `muse-mcp auth export` while logged into muse.ai in Chrome.",
+        f"Muse authentication{who} has expired or is missing. Run `{command}` while logged into muse.ai in Chrome"
+        + (" as that account." if acct is not None else "."),
     )
     result["authenticated"] = False
     return result
 
 
 def _exception_error(exc: Exception, thread: Optional[str] = None) -> Dict[str, Any]:
+    if isinstance(exc, VMNotReady):
+        result = _error("VM_NOT_READY", str(exc), retry_after_seconds=30,
+                        wake_requested=exc.wake_requested, waited_seconds=round(exc.waited, 1))
+        if exc.wake is not None:
+            result["error"]["wake_response"] = exc.wake
+        return result
+    if isinstance(exc, AccountMismatch):
+        return _error("ACCOUNT_MISMATCH", str(exc))
     if isinstance(exc, AuthError):
         return _auth_error()
     if isinstance(exc, (MCPInputError, ValueError, TypeError)):
@@ -169,20 +217,113 @@ class MuseClient:
         self,
         config_loader: Callable[[], Dict[str, Any]] = load_config,
         gateway_factory: Optional[Callable[..., Any]] = None,
+        wake_wait: Optional[float] = None,
+        wake_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config_loader = config_loader
         self._gateway_factory = gateway_factory or Gateway
+        self._wake_wait = wake_wait          # None: read MUSE_WAKE_WAIT_SECONDS on every connection
+        self._wake_fn = wake_fn or wake_vm
+        self._sleep = sleep_fn
+        self._clock = clock
 
-    @contextmanager
-    def _gateway(self, config: Dict[str, Any]) -> Iterator[Any]:
-        cookies_path = config.get("cookies_file")
+    @staticmethod
+    def _cookies(config: Dict[str, Any]) -> str:
         try:
-            cookies = load_cookies(cookies_path)
+            cookies = load_cookies(config.get("cookies_file"))
         except (OSError, TypeError, AuthError) as exc:
             raise AuthError(f"could not read Muse cookies: {exc}") from exc
         if not cookies.strip():
             raise AuthError("Muse cookies are empty")
-        gateway = self._gateway_factory(cookies, vm_id=config.get("vm_id"))
+        return cookies
+
+    def _request_wake(self, cookies: str, config: Dict[str, Any], count: int) -> Dict[str, Any]:
+        """One wake request. Whatever Muse answers is reported as-is (redacted); a failure here never stops the wait."""
+        vm_id = config.get("expect_vm_id") or config.get("vm_id")
+        try:
+            reply = self._wake_fn(cookies, vm_id=vm_id, retry_count=count)
+            body = reply.get("body")
+            text = body if isinstance(body, str) else json.dumps(body, default=str)
+            return {"status": reply.get("status"), "body": redact(text)[:200] if text else None}
+        except Exception as exc:
+            return {"error": redact(str(exc))[:160]}
+
+    def _open_gateway(self, cookies: str, config: Dict[str, Any], wait: Optional[float] = None) -> Any:
+        """Connect to the VM. If it refuses (asleep / warming up) ask Muse to wake it and keep trying for `wait`
+        seconds. Returns (gateway, info); raises VMNotReady when the VM is still not up, and re-raises any other
+        failure at once, so a bad login or a bad request is never retried or mistaken for sleep."""
+        if wait is None:
+            wait = self._wake_wait if self._wake_wait is not None else wake_wait_seconds()
+        wait = max(0.0, float(wait))
+        started = self._clock()
+        deadline = started + wait
+        failures = 0
+        wakes = 0
+        last_wake: Optional[Dict[str, Any]] = None
+        last_wake_at: Optional[float] = None
+        while True:
+            try:
+                gateway = self._gateway_factory(cookies, vm_id=config.get("vm_id"))
+                return gateway, {
+                    "was_asleep": failures > 0,
+                    "waited_seconds": round(self._clock() - started, 1),
+                    "wake_requests": wakes,
+                    "wake_response": last_wake,
+                }
+            except Exception as exc:
+                if not vm_not_ready(exc):
+                    raise
+                failures += 1
+                now = self._clock()
+                if (wait > 0 and now < deadline
+                        and (last_wake_at is None or now - last_wake_at >= WAKE_REPEAT_SECONDS)):
+                    last_wake = self._request_wake(cookies, config, wakes)
+                    wakes += 1
+                    last_wake_at = now
+                remaining = deadline - self._clock()
+                if wait <= 0 or remaining <= 0:
+                    raise VMNotReady(
+                        self._not_ready_message(config, exc, wait, self._clock() - started, wakes),
+                        waited=self._clock() - started, wake_requested=wakes > 0, wake=last_wake,
+                    ) from exc
+                self._sleep(min(WAKE_POLL_SECONDS, remaining))
+
+    @staticmethod
+    def _not_ready_message(config: Dict[str, Any], exc: BaseException, wait: float, waited: float, wakes: int) -> str:
+        match = re.search(r"\b(50[234])\b", str(exc))
+        code = match.group(1) if match else "502"
+        account = config.get("account")
+        who = f"The Muse VM of account {account!r}" if account else "Your Muse VM"
+        use = f" with account={account!r}" if account else ""
+        head = f"{who} did not accept the connection (HTTP {code}), which means it is asleep or still warming up."
+        if wakes:
+            return (f"{head} A wake was requested and it was still not ready after {waited:.0f} s. "
+                    f"Repeat the same call in about 30 seconds, or call muse_wake{use}.")
+        return (f"{head} No wake was requested here (waiting is off). "
+                f"Call muse_wake{use} to wake it, then repeat the call.")
+
+    @staticmethod
+    def _check_pin(gateway: Any, config: Dict[str, Any]) -> None:
+        expected = config.get("expect_vm_id")
+        actual = getattr(gateway, "vm_id", None)
+        if expected and actual and actual != expected:
+            try:
+                gateway.close()
+            except Exception:
+                pass
+            raise AccountMismatch(
+                f"The login saved for account {config.get('account')!r} now belongs to a different Muse account "
+                f"({actual}) than the one recorded for it ({expected}). Nothing was sent. Log in to the right account "
+                f"in Chrome and run `muse-mcp auth export --account {config.get('account')}`."
+            )
+
+    @contextmanager
+    def _gateway(self, config: Dict[str, Any]) -> Iterator[Any]:
+        cookies = self._cookies(config)
+        gateway, _info = self._open_gateway(cookies, config)
+        self._check_pin(gateway, config)
         try:
             yield gateway
         finally:
@@ -190,6 +331,38 @@ class MuseClient:
                 gateway.close()
             except Exception:
                 pass
+
+    def wake(self, wait_seconds: float = DEFAULT_WAKE_WAIT) -> Dict[str, Any]:
+        """Wake this account's VM if it is asleep and wait (up to wait_seconds) until it accepts connections."""
+        try:
+            wait = max(1.0, min(float(wait_seconds), MAX_WAKE_WAIT))
+        except (TypeError, ValueError):
+            return _error("INVALID_ARGUMENT", "wait_seconds must be a number.")
+        try:
+            config = self._config_loader()
+            cookies = self._cookies(config)
+            gateway, info = self._open_gateway(cookies, config, wait=wait)
+            try:
+                self._check_pin(gateway, config)
+                vm_id = getattr(gateway, "vm_id", None)
+            finally:
+                try:
+                    gateway.close()
+                except Exception:
+                    pass
+            result: Dict[str, Any] = {
+                "ok": True,
+                "state": "connected",
+                "vm_id": vm_id,
+                "was_asleep": info["was_asleep"],
+                "waited_seconds": info["waited_seconds"],
+                "wake_requests": info["wake_requests"],
+            }
+            if info["wake_response"] is not None:
+                result["wake_response"] = info["wake_response"]
+            return result
+        except Exception as exc:
+            return _exception_error(exc)
 
     def _execute(self, operation: Callable[[Any, Dict[str, Any]], Any], thread: Optional[str] = None) -> Any:
         try:

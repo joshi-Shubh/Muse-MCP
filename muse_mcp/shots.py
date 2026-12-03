@@ -16,7 +16,6 @@ still goes through the same chat guard, queue, timing log and download code.
 """
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 import os
@@ -26,6 +25,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from . import accounts
 from . import download as dl
 from .client import MCPInputError, _error
 
@@ -257,6 +257,35 @@ def _manifest_path(pdir: str) -> str:
     return os.path.join(pdir, "shots.json")
 
 
+def _has_takes(data: Dict[str, Any]) -> bool:
+    return any(shot.get("takes") for key in ("refs", "keyframes", "clips", "audio")
+               for shot in (data.get(key) or {}).values() if isinstance(shot, dict))
+
+
+def _check_account(data: Dict[str, Any]) -> None:
+    """A project belongs to the Muse account that first used it: its takes live in that account's chats, so another
+    account must never run, review or approve it. Projects made before accounts existed are bound on first use,
+    unless they already have takes: then the accounts file must say which account they came from (legacy_account)."""
+    acct = accounts.current()
+    if acct is None:
+        return
+    bound = data.get("account")
+    if bound == acct.name:
+        return
+    if bound:
+        raise ShotError("ACCOUNT_MISMATCH", f"This project belongs to Muse account {bound!r}, not {acct.name!r}. "
+                        f"Call it with account={bound!r}.")
+    legacy = accounts.load_registry().legacy_account
+    if legacy and legacy != acct.name:
+        raise ShotError("ACCOUNT_MISMATCH", f"This project was made before accounts were set up and the accounts file says "
+                        f"it belongs to {legacy!r}, not {acct.name!r}. Call it with account={legacy!r}.")
+    if not legacy and _has_takes(data):
+        raise ShotError("ACCOUNT_UNBOUND", "This project already has takes but is not tied to a Muse account. Add "
+                        '"legacy_account": "<name>" to the accounts file (the account these projects were made with) '
+                        "and call again.")
+    data["account"] = acct.name            # saved with the next write
+
+
 def _load(pdir: str) -> Dict[str, Any]:
     try:
         with open(_manifest_path(pdir), encoding="utf-8") as fh:
@@ -267,6 +296,7 @@ def _load(pdir: str) -> Dict[str, Any]:
         raise ShotError("BAD_MANIFEST", f"shots.json cannot be read: {exc}")
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
         raise ShotError("BAD_MANIFEST", "shots.json has an unexpected format")
+    _check_account(data)
     data.setdefault("refs", {})            # manifests written before character refs existed
     data.setdefault("preamble", {})
     return data
@@ -410,6 +440,9 @@ def tool_project_import(project: Any, prompt_file: Any, label: Any, chat: Any, r
                 "refs": {}, "keyframes": {}, "clips": {}, "audio": {},
                 "preamble": parsed["preambles"],
             }
+            acct = accounts.current()
+            if acct is not None:
+                data["account"] = acct.name
             for shot in parsed["shots"]:
                 entry = {"id": shot["id"], "title": shot["title"], "prompt": shot["prompt"], "attach": shot["attach"],
                          "keyframe": shot["keyframe"], "planned_takes": shot["planned_takes"], "takes": []}
@@ -1351,7 +1384,8 @@ def _next_step(m: Dict[str, Any], pdir: Optional[str] = None) -> str:
 def register_shots(mcp: Any, get_client: Any) -> None:
     @mcp.tool()
     async def muse_project_import(project: str, prompt_file: str, label: Optional[str] = None,
-                                  chat: Optional[str] = None, replace: bool = False) -> Dict[str, Any]:
+                                  chat: Optional[str] = None, replace: bool = False,
+                                  account: Optional[str] = None) -> Dict[str, Any]:
         """Read a project's prompt file (ALL_PROMPTS_MUSE_vN.md layout) into shots.json. Local only, nothing is sent to Muse.
 
         project: folder name inside MUSE_PROJECTS_ROOT (created with refs/ keyframes/ clips/ voice/).
@@ -1366,13 +1400,16 @@ def register_shots(mcp: Any, get_client: Any) -> None:
         attach nothing). label is the project name used in messages to Muse (default: the title before
         the first ' — '); chat is the Muse chat title (default: label).
         replace=true re-reads the file and keeps takes already made.
+        A project is tied to the account that imports it; another account cannot run or change it.
+        account: which Muse account the project belongs to; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_project_import, project, prompt_file, label, chat, replace)
+        return await accounts.call(account, lambda: tool_project_import(project, prompt_file, label, chat, replace))
 
     @mcp.tool()
     async def muse_shot_run(project: str, kind: str, shot: str, take: Optional[int] = None, fix: Optional[str] = None,
                             user_ok: Optional[str] = None, wait_seconds: float = 60, max_wait_minutes: float = 30,
-                            queue_minutes: float = 10, force: bool = False) -> Dict[str, Any]:
+                            queue_minutes: float = 10, force: bool = False,
+                            account: Optional[str] = None) -> Dict[str, Any]:
         """Make one take of one shot in the project's own Muse chat, save it into the project folder, and record it in shots.json.
 
         kind: 'ref' (a character reference from Step 0, saved as refs/ID.png), 'keyframe' (keyframes/ID.png) or
@@ -1386,13 +1423,15 @@ def register_shots(mcp: Any, get_client: Any) -> None:
         keyframe that this project makes waits until that one has a selected take (and uses it).
         Retakes: a take beyond the planned ones needs fix= (one thing to change); after one retake the next needs
         the user's own words in user_ok. Returns the running job; poll muse_job_status, then muse_shots_status.
+        account: which Muse account the project belongs to; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_shot_run, get_client(), project, kind, shot, take, fix, user_ok,
-                                       wait_seconds, max_wait_minutes, queue_minutes, force)
+        return await accounts.call(account, lambda: tool_shot_run(
+            get_client(), project, kind, shot, take, fix, user_ok, wait_seconds, max_wait_minutes, queue_minutes, force))
 
     @mcp.tool()
     async def muse_shot_recover(project: str, kind: str, shot: str, take: Optional[int] = None,
-                                wait_seconds: float = 60, watch_minutes: float = 3) -> Dict[str, Any]:
+                                wait_seconds: float = 60, watch_minutes: float = 3,
+                                account: Optional[str] = None) -> Dict[str, Any]:
         """Fetch the file Muse finished AFTER a take timed out (or came back empty), into the project, and finish the take.
 
         Reads the project's chat from where that take was sent, saves the first matching new file as the take's normal
@@ -1405,34 +1444,43 @@ def register_shots(mcp: Any, get_client: Any) -> None:
         If Muse has not finished yet, the job keeps watching the chat for up to watch_minutes (default 3, 0 = look once)
         and then waits a little for Muse's verdict line. wait_seconds is only how long this call blocks before returning
         the running job; poll it with muse_job_status. While it runs, that take number cannot be run again.
+        account: which Muse account the project belongs to; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_shot_recover, get_client(), project, kind, shot, take, wait_seconds, watch_minutes)
+        return await accounts.call(account, lambda: tool_shot_recover(
+            get_client(), project, kind, shot, take, wait_seconds, watch_minutes))
 
     @mcp.tool()
     async def muse_shot_review(project: str, kind: str, shot: str, take: int, verdict: Optional[str] = None,
                                usable_from: Optional[float] = None, usable_to: Optional[float] = None,
-                               note: Optional[str] = None, selected: Optional[bool] = None) -> Dict[str, Any]:
+                               note: Optional[str] = None, selected: Optional[bool] = None,
+                               account: Optional[str] = None) -> Dict[str, Any]:
         """Record Claude's own check of a finished take (after looking at the frames) and pick the selected take.
 
         verdict: PASS, CONDITIONAL or FAIL (Muse's own grade is stored automatically next to it).
         usable_from/usable_to: seconds of the clip that are safe to use. selected=true makes this the one take
         used downstream (others of the same shot are unselected); a FAIL take cannot be selected.
+        account: which Muse account the project belongs to; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_shot_review, project, kind, shot, take, verdict, usable_from, usable_to, note, selected)
+        return await accounts.call(account, lambda: tool_shot_review(
+            project, kind, shot, take, verdict, usable_from, usable_to, note, selected))
 
     @mcp.tool()
-    async def muse_stage_approve(project: str, stage: str, user_quote: str = "", approved: bool = True) -> Dict[str, Any]:
+    async def muse_stage_approve(project: str, stage: str, user_quote: str = "", approved: bool = True,
+                                 account: Optional[str] = None) -> Dict[str, Any]:
         """Record that the user approved a stage ('refs' or 'keyframes'), opening the next gate.
 
         Only call this after the user has said yes in chat, and pass their words as user_quote. 'refs' needs every
         character reference to have a selected take and the reference photos you supply to be in refs/;
         'keyframes' needs every keyframe to have a selected take. approved=false closes the gate again
         (for example after a keyframe is re-rolled).
+        account: which Muse account the project belongs to; needed when several are set up (see muse_accounts).
         """
-        return await asyncio.to_thread(tool_stage_approve, project, stage, user_quote, approved)
+        return await accounts.call(account, lambda: tool_stage_approve(project, stage, user_quote, approved))
 
     @mcp.tool()
-    async def muse_shots_status(project: str) -> Dict[str, Any]:
+    async def muse_shots_status(project: str, account: Optional[str] = None) -> Dict[str, Any]:
         """Show a project's shots.json at a glance: stages, every take with Muse's and Claude's verdicts, the selected
-        takes, usable seconds, time spent, stale clips, and the next step."""
-        return await asyncio.to_thread(tool_shots_status, project)
+        takes, usable seconds, time spent, stale clips, and the next step.
+        account: which Muse account the project belongs to; needed when several are set up (see muse_accounts).
+        """
+        return await accounts.call(account, lambda: tool_shots_status(project))

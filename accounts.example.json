@@ -1,0 +1,14 @@
+{
+  "legacy_account": "main",
+  "accounts": {
+    "main": {
+      "config_dir": "C:\\Users\\you\\.config\\muse-cli",
+      "download_dir": "D:\\muse-downloads",
+      "projects_root": "D:\\projects"
+    },
+    "second": {
+      "download_dir": "D:\\muse-downloads-second",
+      "projects_root": "D:\\projects-second"
+    }
+  }
+}

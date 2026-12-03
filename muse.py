@@ -6,6 +6,7 @@ No browser needed after the initial cookie export.
 """
 import json
 import os
+import re
 import struct
 import threading
 import time
@@ -170,6 +171,48 @@ def fetch_session_info(cookies):
     if "vm_id" not in info:
         raise GatewayError(-1, "session response did not include vm_id")
     return info
+
+
+# A Muse VM that is asleep (or still warming up) does not answer the gateway: the WebSocket upgrade is refused with
+# a 502 (seen live: "curl: (22) Refused WebSocket upgrade: 502"). 503/504 are the same "not ready yet" family.
+_NOT_READY = re.compile(r"(?<!\w)(?<!\d\.)50[234](?!\w)(?!\.\d)")
+
+
+def vm_not_ready(exc):
+    """True when `exc` looks like the VM refusing connections because it is asleep or warming up (HTTP 502/503/504).
+
+    Deliberately about the message and the status only, so it matches curl_cffi's CurlError, our own GatewayError and
+    AuthError texts alike, and never matches a bad login (401/403) or a bad request (4xx).
+    """
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and status in (502, 503, 504):
+        return True
+    if isinstance(exc, AuthError):
+        # Only an HTTP answer from Muse's own endpoints ("auth/check -> 502 ..."), never a stray number in a path.
+        return bool(re.search(r"->\s*50[234]\b", str(exc)))
+    return bool(_NOT_READY.search(str(exc)))
+
+
+def wake_vm(cookies, vm_id=None, retry_count=0, access_token=None, timeout=15):
+    """Ask Muse to wake the account's VM. Returns {"vm_id", "status", "body"}; never raises for an HTTP status.
+
+    Same request the web app sends when you open Muse while it sleeps. The answer is only reported, not interpreted:
+    callers find out whether it worked by trying to connect.
+    """
+    if vm_id is None:
+        vm_id = fetch_session_info(cookies)["vm_id"]
+    token = access_token or fetch_access_token(cookies)
+    resp = _require_http().post(
+        "https://muse.ai/api/hatch/vm/wake",
+        headers=_hatch_headers(cookies, token),
+        json={"vm_id": vm_id, "retry_count": int(retry_count)},
+        impersonate="chrome", timeout=timeout,
+    )
+    try:
+        body = resp.json() if resp.text else None
+    except ValueError:
+        body = (resp.text or "")[:200]
+    return {"vm_id": vm_id, "status": resp.status_code, "body": body}
 
 
 

@@ -32,7 +32,7 @@ class MissingCookiesTests(unittest.TestCase):
 
     def test_doctor_without_cookies_exits_2_with_a_message_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, MUSE_CONFIG_DIR=tmp)
+            env = dict(os.environ, MUSE_CONFIG_DIR=tmp, MUSE_ACCOUNTS_FILE=os.path.join(tmp, "no-accounts.json"))
             res = subprocess.run([sys.executable, "-m", "muse_mcp.cli", "doctor"], cwd=ROOT, env=env,
                                  capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 2)
