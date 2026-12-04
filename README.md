@@ -156,7 +156,7 @@ form. All `env` keys are optional (see Configuration).
 
 Every tool except `muse_accounts` also takes `account` (the Muse account to use; required when several are set up).
 Every failure returns a structured `code` and message, for example `AUTH_REQUIRED`, `VM_UNAVAILABLE`, `VM_NOT_READY`, `TIMEOUT`,
-`CHAT_BUSY`, `STOP_REFS`, `TAKE_EXISTS`, `ACCOUNT_REQUIRED`, `ACCOUNT_MISMATCH`. The full list is in `docs/DEVELOPER_GUIDE.pdf` (section 12).
+`CHAT_BUSY`, `STOP_REFS`, `TAKE_EXISTS`, `ACCOUNT_REQUIRED`, `ACCOUNT_MISMATCH`.
 
 ## When Muse is asleep
 
@@ -233,15 +233,14 @@ muse_mcp/download.py   media layer: downloader, jobs, chat guard, attachments, u
 muse_mcp/shots.py      shot runner: prompt parser, shots.json, messages, review, approval, recovery
 muse.py, cli.py        gateway transport and the command-line client (also behind `muse-mcp <command>`)
 routes.json, desc*.bin gateway route table and protobuf descriptors
-docs/                  developer guide, overview, shot runner notes, protocol notes
+docs/                  setup guide, shot runner notes, multi-account notes, protocol notes
 skills/muse-mcp/       agent-facing runbook
 tests/                 unit tests with mocked gateways
 ```
 
 ## Documentation
 
-- [`docs/DEVELOPER_GUIDE.pdf`](docs/DEVELOPER_GUIDE.pdf): clone to first ad, architecture, every tool, errors, testing, troubleshooting.
-- [`docs/GENERAL_OVERVIEW.pdf`](docs/GENERAL_OVERVIEW.pdf): plain-language overview for non-developers.
+- [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md): step-by-step install and first test for people new to the command line.
 - [`docs/SHOT_RUNNER.md`](docs/SHOT_RUNNER.md): prompt-file format, gates, recovery.
 - [`docs/MULTI_ACCOUNT.md`](docs/MULTI_ACCOUNT.md): using several Muse accounts with one connection.
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md): reverse-engineered gateway notes.
