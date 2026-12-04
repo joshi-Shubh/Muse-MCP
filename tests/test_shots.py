@@ -1163,6 +1163,34 @@ class FailedTakeTests(Fast):
         self.assertLess(took, 4.0, "waited for a verdict that was already in the chat")
         self.assertIn("CONDITIONAL", snap["reply"]["text"])
 
+    def test_a_verdict_still_being_written_when_the_file_lands_is_read_again(self):
+        """Muse writes a long reply in place: the first look can hold only its first words. The verdict word is enough to end the
+        wait, but the reasons and the size behind it must be the finished text, not the first words of it."""
+        self.import_it()
+        shots.VERDICT_GRACE_SECONDS = 8.0
+        snap, took, take = self._run_scripted({
+            1: [user_event(201, "request"),
+                assistant_text(202, "**K1 take 1 — CONDITIONAL** [Likely]. Gel is too"),
+                presentation_image(203, "workspace/imagine_media/k1.webp")],
+            2: [assistant_text(202, "**K1 take 1 — CONDITIONAL** [Likely]. Gel is too thick, stays on the skin. 1152×2048 verified.")]})
+        self.assertEqual(snap["state"], "done", snap)
+        self.assertEqual(take["muse_verdict"]["verdict"], "CONDITIONAL", take["muse_reply"])
+        self.assertIn("stays on the skin", take["muse_reply"])
+        self.assertIn("1152×2048", take["muse_reply"])
+        self.assertIn("stays on the skin", snap["reply"]["text"])
+
+    def test_a_reply_that_does_not_grow_is_not_taken_twice(self):
+        self.import_it()
+        shots.VERDICT_GRACE_SECONDS = 8.0
+        snap, took, take = self._run_scripted({
+            1: [user_event(201, "request"),
+                assistant_text(202, "**K1 take 1 — PASS** [Certain]. 1152×2048 verified."),
+                presentation_image(203, "workspace/imagine_media/k1.webp")],
+            2: [assistant_text(202, "**K1 take 1 — PASS** [Certain]. 1152×2048 verified.")]})
+        self.assertEqual(snap["state"], "done", snap)
+        self.assertEqual(take["muse_verdict"]["verdict"], "PASS")
+        self.assertEqual(take["muse_reply"].count("1152×2048"), 1)
+
     def test_no_verdict_line_at_all_still_ends_after_the_grace(self):
         self.import_it()
         shots.VERDICT_GRACE_SECONDS = 1.0

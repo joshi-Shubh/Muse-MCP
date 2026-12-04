@@ -117,9 +117,12 @@ pass `queue_minutes=45`, and call again for any shot that returns `CHAT_BUSY` or
 The timings and Muse's reply order come from one live run (7 keyframes, 12 clip takes); the slot order is read from the
 code and tested against a simulated Muse.
 
-**What Muse's reply looks like.** For each take Muse first posts its verdict line (`Y04 take 2 - PASS ...`, with its
-reasons), then the file, then a `Saved to: ...` line. The runner keeps the verdict reply. A clip can also come back
-longer than asked: a 5 second request once returned 10.0 seconds; `muse_shots_status` shows the measured length.
+**What Muse's reply looks like.** For each take Muse posts the verdict message first (`Y04 take 2 - PASS ...`, with its
+reasons and the size it checked) and the file follows within a second. A `Saved to: ...` line is either the end of the
+verdict message or, in some chats, a message of its own after the file. The runner keeps the verdict message. Since 0.3.5
+it reads that message again if it was still being written when the file landed (Muse writes a long reply in place).
+A clip can also come back longer than asked: a 5 second request once returned 10.0 seconds; `muse_shots_status` shows
+the measured length.
 
 **Grading clips.** Muse grades the whole video; a handful of stills misses motion (a hand that returns at the end, a
 head that bows, a face that turns). In the live run a stills check graded two clips PASS that Muse graded

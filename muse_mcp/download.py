@@ -1013,6 +1013,7 @@ def _generate_job(
         seen: set = set()
         skip = UPLOAD_PREFIXES if attach_parts else ()
         reply_seq = -1
+        reply_len = 0
         last_relevant: Optional[float] = None
         media_found = False
         media_first: Optional[float] = None
@@ -1026,10 +1027,19 @@ def _generate_job(
 
         verdict_row: Dict[str, Any] = {}      # the reply that satisfied reply_ok; a later line ("Saved to: ...") must not hide it
 
+        def is_new_reply(ev: Dict[str, Any]) -> bool:
+            """A reply we have not seen, or one we have seen that Muse has written further since (a long message is streamed:
+            the first look can hold only its first words, with the same seq as the finished text)."""
+            seq = ev.get("seq") or 0
+            if seq != reply_seq:
+                return seq > reply_seq
+            return len(_event_row(ev)["text"]) > reply_len
+
         def note_reply(ev: Dict[str, Any]) -> None:
-            nonlocal reply_seq
+            nonlocal reply_seq, reply_len
             reply_seq = ev.get("seq") or 0
             row = _event_row(ev)
+            reply_len = len(row["text"])
             if reply_ok is not None and _reply_satisfies(reply_ok, row["text"]):
                 verdict_row.clear()
                 verdict_row.update(seq=row["seq"], text=row["text"])
@@ -1040,7 +1050,7 @@ def _generate_job(
                 new = _retry(handle, lambda gw: _new_events(gw, scope, baseline))
                 now = time.monotonic()
                 for ev in new:
-                    if is_reply(ev, baseline) and (ev.get("seq") or 0) > reply_seq:
+                    if is_reply(ev, baseline) and is_new_reply(ev):
                         note_reply(ev)
                         last_relevant = now
                 for path in extract_media_paths(new, baseline, skip):
@@ -1073,7 +1083,7 @@ def _generate_job(
                                 "); files already saved are intact. Use muse_collect to check for more.")
         try:        # re-read the reply once more now that the files are in: the first reply seen can be an interim line
             for ev in _retry(handle, lambda gw: _new_events(gw, scope, baseline)):
-                if is_reply(ev, baseline) and (ev.get("seq") or 0) > reply_seq:
+                if is_reply(ev, baseline) and is_new_reply(ev):
                     note_reply(ev)
         except Exception:
             pass

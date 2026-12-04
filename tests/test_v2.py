@@ -124,7 +124,12 @@ class MockGateway:
         assert method == "chat.history", method
         if self.sent:
             self.polls += 1
-            self.events.extend(self.script.get(self.polls, []))
+            for ev in self.script.get(self.polls, []):
+                same = [i for i, old in enumerate(self.events) if old.get("seq") == ev.get("seq")]
+                if same:                       # Muse writes a long message in place: the same seq comes back with more text
+                    self.events[same[0]] = ev
+                else:
+                    self.events.append(ev)
         limit = (body or {}).get("limit", 20)
         return {"chat_events": self.events[-limit:]}
 

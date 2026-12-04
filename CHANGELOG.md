@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.5
+
+Found by running the rest of the shot runner live: references made by Muse, a keyframe with two references, a clip that
+inherits them, a late file after a timeout, the second-retake gate and a wake of a sleeping VM.
+
+- **A half-written verdict was kept as it was.** Muse writes a long reply in place, so the verdict message can still be
+  a few words long when the file lands. 0.3.4 looked at that message once and never read it again, so the stored text of
+  four takes was cut off in the middle of a sentence (one also lost its size). The verdict word itself was intact. A
+  reply that Muse has written further since the last look is now taken again; one that has not grown is not taken twice.
+- **Wording.** The `RETAKE_LIMIT` message read "it is It is the user's call"; fixed. The 0.3.4 notes said Muse posts the
+  verdict, then the file, then a separate `Saved to` line. Seen again: the verdict message always comes first, but the
+  `Saved to` line is sometimes part of it. `docs/SHOT_RUNNER.md` now says so.
+- Tests: 2 new (a reply written further after the first look is read again; one that does not grow is not taken twice);
+  the simulated Muse can now rewrite a message in place (273 in total).
+- Checked live on the 0.3.4 code, in a second scratch project: references made by Muse, a keyframe with two attached
+  references, a clip that starts from its keyframe and inherits the references, the second-retake gate (refused, then
+  accepted with the user's words), a late file fetched with `muse_shot_recover` 7.5 seconds after a deliberate timeout,
+  and an ordinary tool call waking a sleeping VM. The 0.3.5 fix itself has so far only run against the tests.
+
 ## 0.3.4
 
 Two bugs that a real ad (7 keyframes, 12 clip takes) found in the shot runner. The tests with a simulated Muse had not

@@ -774,7 +774,7 @@ def tool_shot_run(client: Any, project: Any, kind: Any, shot_id: Any, take: Any,
                 used = len([t for t in takes if t["take"] > planned and t.get("state") in LIVE_STATES and t["take"] != number])
                 if used >= RETAKE_LIMIT and not user_ok:
                     raise ShotError("RETAKE_LIMIT", f"{kind} {shot['id']} already had {used} retake(s). After one retake it is "
-                                    "It is the user's call: ask them, then pass their own words as user_ok.")
+                                    "the user's call: ask them, then pass their own words as user_ok.")
             elif fix:
                 raise ShotError("FIX_ONLY_FOR_RETAKES", f"Take {number} is one of the {planned} planned take(s); fix= is only for retakes.")
 
