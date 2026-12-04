@@ -235,11 +235,31 @@ and must ask or choose; nothing is sent by guesswork. The full guide is in `docs
 
 ## How to update later
 
-- **If you used Git (Option B):** open PowerShell in `C:\muse-mcp` and type `git pull`, then the last two commands of
-  Step 4. Quit and reopen Claude Desktop.
-- **If you used the ZIP (Option A):** download the new ZIP, extract it to a new folder such as `C:\muse-mcp-new`, repeat
-  Steps 2 and 4 in that folder, change the path in Step 7, and restart Claude Desktop. Delete the old folder when
-  everything works. Your Muse login is stored in your user folder, so you do not need Step 6 again.
+Quit Claude Desktop completely first (right-click its icon near the clock, then **Quit**). Windows cannot replace a
+program that is running. Then open PowerShell in your muse-mcp folder (Step 2) and type:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\update.ps1
+```
+
+The script works for both ways of installing (Git or ZIP). It downloads the newest version, reinstalls it and prints the
+old and the new version number. When it says `Done`, open Claude Desktop again. Your Muse login and your accounts file
+are stored in your user folder, so you do not need Step 6 again.
+
+**There is no `update.ps1` in your folder?** Your version is older than 0.3.3. Get the script once, then run the
+command above:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/joshi-Shubh/Muse-MCP/main/update.ps1 -OutFile update.ps1
+```
+
+**The script failed?** Update by hand instead:
+
+- **Git (Option B):** in the muse-mcp folder type `git pull`, then the last two commands of Step 4.
+- **ZIP (Option A):** download the new ZIP, extract it to a new folder such as `C:\muse-mcp-new`, repeat Steps 2 and 4
+  in that folder, and change the path in Step 7. Delete the old folder when everything works.
+
+Then open Claude Desktop again. On macOS use `bash update.sh` (see the macOS section).
 
 ## Troubleshooting
 
@@ -247,6 +267,8 @@ and must ask or choose; nothing is sent by guesswork. The full guide is in `docs
 | --- | --- | --- |
 | `uv is not recognized` | This PowerShell window was opened before uv was installed | Close it and open a new one (Step 2). If it still fails, restart the PC. |
 | `running scripts is disabled on this system` (when installing agent-browser) | Windows blocks the npm script | Use `npm.cmd i -g agent-browser`. |
+| `update.ps1 cannot be loaded because running scripts is disabled on this system` | Windows blocks scripts you did not type yourself | Use the full command from **How to update later**: it already contains `-ExecutionPolicy Bypass`. |
+| `muse-mcp is running (Claude Desktop started it)` when you run `update.ps1` | Claude Desktop still has the program open, and Windows cannot replace a running program | Quit Claude Desktop completely (tray icon, then Quit), then run the update again. |
 | `auth export requires agent-browser` | Step 5 is missing or this window is old | Do Step 5, then open a new PowerShell. |
 | `no muse.ai tab open in Chrome` | Chrome has no muse.ai tab | Open <https://muse.ai/> in Chrome, click that tab, run the command again. |
 | `error: Several Muse accounts are set up, so say which one: add --account NAME` | You set up more than one account and ran a command without naming one | Add `--account NAME` to the command, for example `muse-mcp doctor --account main`. |
@@ -275,6 +297,8 @@ npm i -g agent-browser
 4. Open Claude Desktop, then Settings, Developer, Edit Config, and add the `muse` block from Step 7 with the command
    `/Users/<your-name>/muse-mcp/.venv/bin/muse-mcp` and your own folders. The config file is
    `~/Library/Application Support/Claude/claude_desktop_config.json`. Quit Claude Desktop (Cmd + Q) and open it again.
+
+To update later: quit Claude Desktop, run `bash update.sh` in the muse-mcp folder, then open Claude Desktop again. If your folder has no `update.sh` yet, get it once with `curl -fsSLO https://raw.githubusercontent.com/joshi-Shubh/Muse-MCP/main/update.sh`.
 
 ## About this guide
 

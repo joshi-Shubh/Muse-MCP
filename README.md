@@ -238,6 +238,23 @@ skills/muse-mcp/       agent-facing runbook
 tests/                 unit tests with mocked gateways
 ```
 
+## Updating
+
+Installed an older version? Quit Claude Desktop completely, then run the updater in the muse-mcp folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\update.ps1
+```
+
+```bash
+bash update.sh
+```
+
+The first is for Windows, the second for macOS and Linux. They work for a Git clone and for a ZIP install, show the old
+and the new version, and leave your Muse login and `accounts.json` alone. Open Claude Desktop again afterwards. If your
+folder has no update script yet (it came with 0.3.3), see "How to update later" in
+[docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md). What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Documentation
 
 - [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md): step-by-step install and first test for people new to the command line.

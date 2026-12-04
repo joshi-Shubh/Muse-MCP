@@ -76,3 +76,4 @@ use `threading.Event().wait(seconds)` when a test needs a real delay.
   behaviour; `routes.json` and the descriptors are runtime inputs, not build output.
 - `docs/PROTOCOL.md`: update it when a route or wire behaviour changes.
 - `docs/SHOT_RUNNER.md`: prompt-file format, gates, recovery.
+- `update.ps1`, `update.sh`: updaters for people who installed an older version (Git clone or ZIP). They repeat the install commands of `install.sh` and Step 4 of `docs/SETUP_GUIDE.md`: change them together. Neither has an automated test; after a change, run `bash update.sh` in a stale checkout (a stub `uv` on the PATH is enough).

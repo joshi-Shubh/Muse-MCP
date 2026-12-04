@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.3
+
+A way to update for people who already installed an older version, and the outdated PDF guides are gone.
+
+- **`update.ps1` (Windows) and `update.sh` (macOS/Linux).** One command updates an existing install: `git pull` for a
+  Git clone, or the newest version from GitHub copied over the folder for a ZIP install. It then reinstalls the
+  packages, prints the old and the new version, and reminds you to restart Claude Desktop. The Windows script refuses to
+  run while Claude Desktop has the server running, because Windows cannot replace a running program. Your Muse login
+  and `accounts.json` live outside the folder and are not touched.
+- `docs/SETUP_GUIDE.md` ("How to update later", Troubleshooting, macOS) and the README describe the new command, and
+  how to fetch the script once if your folder predates it.
+- The outdated 0.2.3 PDF guides and their README links were removed. `docs/SETUP_GUIDE.md` is the guide.
+
 ## 0.3.2
 
 The command-line commands now cope with a sleeping Muse VM too.
