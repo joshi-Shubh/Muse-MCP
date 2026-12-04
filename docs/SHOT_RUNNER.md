@@ -124,6 +124,11 @@ it reads that message again if it was still being written when the file landed (
 A clip can also come back longer than asked: a 5 second request once returned 10.0 seconds; `muse_shots_status` shows
 the measured length.
 
+**One chat, one take at a time.** The chat slot is free again as soon as a take has its file, so the next take in a
+batch starts at once. Since 0.3.6 a take ignores a text line (usually `Saved to: ...`) that only names a file an
+earlier take in the same chat already received; before that, a line that landed late could be saved as an extra
+`_2` copy beside the next take's own file.
+
 **Grading clips.** Muse grades the whole video; a handful of stills misses motion (a hand that returns at the end, a
 head that bows, a face that turns). In the live run a stills check graded two clips PASS that Muse graded
 CONDITIONAL, and missed a visible face and an early cut-off on two others. Use Muse's "safe to use" window as the upper

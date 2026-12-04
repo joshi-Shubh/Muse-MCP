@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.6
+
+CI on the 0.3.5 commit failed on one job (macOS, Python 3.12): `test_whole_ad_synthetic` found an extra `K14_2.mp4` in
+`clips/`. That was a real weakness, not only a flaky test.
+
+- **A take could save the previous take's file as its own.** The runner finds a take's file by scanning Muse's messages
+  for `workspace/...` paths, and that includes the `Saved to: ...` line. When that line for take N landed after take N+1
+  had already been sent (the chat slot is released as soon as N has its file), take N+1 saw it as one of its own files:
+  it saved it as an extra `_2` copy, and when the stale line sorted first it could save it under its own name. Forced in
+  the tests, `woman.png` came out with an extra `woman_2.png` beside it. A take now ignores a text line that only names
+  a file an earlier request in the same chat already received. A media item (`delta.presentation`) with that path still
+  counts, so a file Muse makes again under the same name is not lost.
+- **Why CI caught it and nothing live did.** The simulated Muse in the tests sends its three messages 0.03 s apart and a
+  take ends 0.1 s after its file; a starved thread on a slow runner is enough. Live, a take ends 25 seconds after its
+  file, so the line would have to be that late. I have not seen it happen live; the guard is for when it does.
+- Scope: only the shot runner uses the guard (`skip_earlier_mentions`). `muse_generate` and `muse_collect` behave as
+  before. `muse_shot_recover` already ignored paths other takes use.
+- Not covered: a take's own file that arrives after that take has ended (see `LATE_FILE_POSSIBLE` and
+  `muse_shot_recover`); the next take in the chat can still see that file as a media item.
+- Tests: 2 new (a late `Saved to` line is not taken as the next shot's file, which fails on 0.3.5 with the extra
+  `woman_2.png`; a text line naming an earlier file is ignored but a media item is not). 275 in total.
+
 ## 0.3.5
 
 Found by running the rest of the shot runner live: references made by Muse, a keyframe with two references, a clip that

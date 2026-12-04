@@ -851,7 +851,8 @@ def _shot_job(job: Dict[str, Any], handle: Any, ctx: Dict[str, Any], message: st
     asked = _verdict_line(ctx["sid"], ctx["take"])
     try:
         dl._generate_job(job, handle, message, thread, max_wait, settle, idle, folder, save_as, parts, queue,
-                         reply_ok=lambda text: bool(asked.search(text or "")), reply_grace=VERDICT_GRACE_SECONDS)
+                         reply_ok=lambda text: bool(asked.search(text or "")), reply_grace=VERDICT_GRACE_SECONDS,
+                         skip_earlier_mentions=True)
     finally:
         _replace_old_file(ctx, job)     # on the normal path _finish("done") comes after this, so the manifest sees the clean name
     if job.get("state") in ("timeout", "no_files"):

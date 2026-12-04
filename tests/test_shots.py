@@ -1308,6 +1308,16 @@ def big_prompts(keyframes=16):
     return "\n".join(out)
 
 
+class StaleMentionTests(unittest.TestCase):
+    def test_a_text_line_naming_an_earlier_file_is_ignored_but_a_media_item_is_not(self):
+        a, b = "workspace/imagine_media/A.mp4", "workspace/imagine_media/B.mp4"
+        text_a = assistant_text(10, "Saved to: " + a)
+        text_b = assistant_text(11, "Saved to: " + b)
+        self.assertEqual(dl.extract_media_paths([text_a, text_b], 0, (), None), [a, b])               # nothing earlier: both count
+        self.assertEqual(dl.extract_media_paths([text_a, text_b], 0, (), {a}), [b])                    # the earlier file's line does not
+        self.assertEqual(dl.extract_media_paths([text_a, video_event(12, a)], 0, (), {a}), [a])        # but Muse making it again does
+
+
 class FullProjectTests(Fast):
     """A whole ad (2 refs + 16 keyframes + 32 clip takes) through the mock Muse, with every run fired at once."""
 
@@ -1420,6 +1430,35 @@ class FullProjectTests(Fast):
         self.assertEqual(len(self.sim.messages), 2 + 16 + 32)
         self.assertEqual(len({t["session_id"] for sec in ("refs", "keyframes", "clips") for s in final[sec].values() for t in s["takes"]}), 1)
         self.assertFalse(any(n.endswith((".part", ".conv")) for _, _, fs in os.walk(folder) for n in fs))
+
+    def test_a_late_saved_to_line_is_not_taken_as_the_next_shots_file(self):
+        """Muse's "Saved to:" line for one shot can land after the next shot has been sent (found when a macOS CI run saved
+        K14's clip twice). The line names a file the first shot already has: the second shot must not save it as its own.
+        Before 0.3.6 woman.png held the man's image."""
+        from PIL import Image
+        project = "late"
+        original_add = self.sim._add
+
+        def late(make):
+            if "Saved to:" in json.dumps(make(0)):
+                self._sleep(0.3)          # later than a take's settle time (0.1 s here): the next take is already waiting
+            original_add(make)
+        self.sim._add = late
+        self.write(f"{project}/PROMPTS.md", big_prompts(2))
+        for name in ("jar.png", "jar_open.png"):
+            self.write(f"{project}/refs/{name}", tiny_png())
+        self.assertTrue(shots.tool_project_import(project, "PROMPTS.md", None, None, False)["ok"])
+        refs = list(self.manifest_of(project)["refs"])
+        done = self.fire(project, [("ref", sid, 1) for sid in refs])
+        self.assertTrue(all(r["state"] == "done" for r in done.values()), done)
+        folder = os.path.join(self.root, project)
+        for sid in refs:
+            take = self.manifest_of(project)["refs"][sid]["takes"][0]
+            self.assertEqual(take["local"], f"refs/{sid}.png")
+            with Image.open(os.path.join(folder, "refs", sid + ".png")) as im:
+                self.assertEqual(im.convert("RGB").getpixel((3, 3)), _color("ref", sid, 1), f"{sid} got another shot's image")
+        self.assertEqual(sorted(os.listdir(os.path.join(folder, "refs"))),
+                         sorted([f"{sid}.png" for sid in refs] + ["jar.png", "jar_open.png"]))      # no "_2" copies
 
     def test_whole_ad_synthetic(self):
         self.whole_project(big_prompts(16), "Every clip: handheld Android phone look")

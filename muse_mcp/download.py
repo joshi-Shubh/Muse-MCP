@@ -28,7 +28,7 @@ import time
 import urllib.parse
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from cli import is_reply
 from muse import AuthError, GatewayError
@@ -538,14 +538,20 @@ def download_file(
 UPLOAD_PREFIXES = ("workspace/user/", "workspace/user_files/")
 
 
-def extract_media_paths(events: List[Dict[str, Any]], min_seq: int = 0, skip_prefixes: Tuple[str, ...] = ()) -> List[str]:
-    """Ordered, de-duplicated workspace media paths mentioned in non-user events."""
+def extract_media_paths(events: List[Dict[str, Any]], min_seq: int = 0, skip_prefixes: Tuple[str, ...] = (),
+                        stale: Optional[Collection[str]] = None) -> List[str]:
+    """Ordered, de-duplicated workspace media paths mentioned in non-user events.
+
+    stale: paths an earlier request in this chat already received. A text line that only names one of them (Muse's
+    "Saved to: ..." line for the previous shot, landing after the next request went out) is not a new file. A media
+    item (delta.presentation) with that path still counts, so a file Muse makes again under the same name is not lost."""
     found: List[str] = []
     for ev in sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("seq") or 0):
         if (ev.get("seq") or 0) <= min_seq:
             continue
         if ev.get("role") == "user" or ev.get("event_name") == "message.user":
             continue
+        is_media_item = ev.get("event_name") == "delta.presentation"
         blob = json.dumps(ev, ensure_ascii=False)
         for match in _PATH_RE.findall(blob):
             try:
@@ -553,6 +559,8 @@ def extract_media_paths(events: List[Dict[str, Any]], min_seq: int = 0, skip_pre
             except ValueError:
                 continue
             if skip_prefixes and path.startswith(skip_prefixes):
+                continue
+            if stale and path in stale and not is_media_item:
                 continue
             if path not in found:
                 found.append(path)
@@ -770,6 +778,23 @@ def resolve_chat(handle: GatewayHandle, thread: Optional[str]) -> Optional[str]:
 _SCOPE_LOCK = threading.Lock()
 _ACTIVE_SCOPES: Dict[str, str] = {}
 _SCOPE_ACCOUNT: Dict[str, Optional[str]] = {}      # which account holds each active chat (None: single-account mode)
+_DELIVERED: Dict[str, List[str]] = {}       # per chat: workspace paths finished generate jobs already saw (newest last)
+_DELIVERED_KEEP = 300
+
+
+def _remember_delivered(key: str, paths: Collection[str]) -> None:
+    """Called before the chat slot is released, so the next request in the chat starts with this one's paths on record."""
+    if not paths:
+        return
+    with _SCOPE_LOCK:
+        mine = _DELIVERED.setdefault(key, [])
+        mine.extend(p for p in paths if p not in mine)
+        del mine[:-_DELIVERED_KEEP]
+
+
+def _delivered_in(key: str) -> frozenset:
+    with _SCOPE_LOCK:
+        return frozenset(_DELIVERED.get(key, ()))
 
 
 def _account_name() -> Optional[str]:
@@ -949,10 +974,15 @@ def _generate_job(
     queue_seconds: float = 0.0,
     reply_ok: Optional[Callable[[str], bool]] = None,
     reply_grace: float = 0.0,
+    skip_earlier_mentions: bool = False,
 ) -> None:
     """reply_ok/reply_grace: after the first file arrives, keep watching (at most reply_grace seconds) until Muse's reply
-    satisfies reply_ok. Muse often posts a short interim line and writes its verdict only after checking the saved file."""
+    satisfies reply_ok. Muse often posts a short interim line and writes its verdict only after checking the saved file.
+    skip_earlier_mentions: for one-shot-per-request callers (the shot runner): a text line that only names a file an earlier
+    request in this chat already received is not this request's file (see extract_media_paths, stale)."""
     claimed: Optional[str] = None
+    seen: set = set()
+    stale: Collection[str] = ()
     try:
         config = handle.config
         resolved = resolve_chat(handle, thread)
@@ -985,6 +1015,8 @@ def _generate_job(
                                else f"queued: {max_jobs()} jobs already running"))
             time.sleep(min(2.0, max(0.05, queue_seconds - waited)))
         claimed = key
+        if skip_earlier_mentions:
+            stale = _delivered_in(key)      # taken after the claim: every earlier request in this chat has recorded its paths
         queued = time.monotonic() - waited_from
         if was_queued:
             _touch(job, queued_seconds=round(queued, 1))
@@ -1010,7 +1042,6 @@ def _generate_job(
         _touch(job, stage="waiting for Muse")
 
         deadline = time.monotonic() + max_wait
-        seen: set = set()
         skip = UPLOAD_PREFIXES if attach_parts else ()
         reply_seq = -1
         reply_len = 0
@@ -1053,7 +1084,7 @@ def _generate_job(
                     if is_reply(ev, baseline) and is_new_reply(ev):
                         note_reply(ev)
                         last_relevant = now
-                for path in extract_media_paths(new, baseline, skip):
+                for path in extract_media_paths(new, baseline, skip, stale):
                     if path in seen:
                         continue
                     seen.add(path)
@@ -1089,7 +1120,7 @@ def _generate_job(
             pass
         if not media_found:
             try:        # last look before giving up: a file announced just after the final poll
-                for path in extract_media_paths(_retry(handle, lambda gw: _history_events(gw, scope, 60)), baseline, skip):
+                for path in extract_media_paths(_retry(handle, lambda gw: _history_events(gw, scope, 60)), baseline, skip, stale):
                     if path not in seen:
                         seen.add(path)
                         media_found = True
@@ -1098,6 +1129,7 @@ def _generate_job(
                 pass
     finally:
         if claimed:
+            _remember_delivered(claimed, seen)       # before the release: the next request in this chat must see these
             _release_scope(claimed, job["job_id"])
         handle.close()
 
