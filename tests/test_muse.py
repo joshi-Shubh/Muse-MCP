@@ -110,5 +110,117 @@ class MuseTransportTests(unittest.TestCase):
         self.assertIs(type(caught.exception), GatewayError)
 
 
+class StrictNoise:
+    """Refuses what the real Noise library refuses: a plaintext over 65535 - 16 bytes."""
+
+    def __init__(self):
+        self.sent = []
+
+    def encrypt(self, data):
+        if len(data) > muse.NOISE_MAX_PLAINTEXT:
+            raise ValueError(f"message of {len(data)} bytes is over the Noise limit")
+        self.sent.append(bytes(data))
+        return b"ct:" + bytes(data)
+
+
+def _gateway_with(ws_events, noise):
+    gw = Gateway.__new__(Gateway)
+    gw.ws = SimpleNamespace(send_bytes=lambda payload: ws_events.append(payload))
+    gw.noise = noise
+    import threading
+    gw._send_lock = threading.Lock()
+    return gw
+
+
+def _reassemble(plaintext_frames):
+    pieces = []
+    for raw in plaintext_frames:
+        frame = muse.NoiseTransportFrame()
+        frame.ParseFromString(raw)
+        pieces.append((frame.chunk_id, frame.chunk_index, frame.total_chunks, bytes(frame.payload)))
+    ids = {p[0] for p in pieces}
+    assert len(ids) == 1, "pieces of one request must share a chunk_id"
+    assert [p[1] for p in pieces] == list(range(len(pieces))), "pieces must be numbered 0..n-1 in order"
+    assert all(p[2] == len(pieces) for p in pieces), "every piece must carry total_chunks"
+    outer = muse.ServiceRequest()
+    outer.ParseFromString(b"".join(p[3] for p in pieces))
+    return pieces, outer
+
+
+class LargeRequestTests(unittest.TestCase):
+    """A chat message with an attached image is several MB; Noise carries 65535 bytes per message."""
+
+    def test_small_request_is_one_unchanged_frame(self):
+        noise, sent = StrictNoise(), []
+        gw = _gateway_with(sent, noise)
+        gw._send_envelope(0, b"hello")
+        pieces, outer = _reassemble(noise.sent)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual((pieces[0][1], pieces[0][2]), (0, 1))
+        self.assertEqual(bytes(outer.payload), b"hello")
+        self.assertEqual(len(sent), 1)
+
+    def test_big_request_is_split_in_order_and_fits_the_limit(self):
+        body = bytes(range(256)) * (2_300_000 // 256)         # about the size of a 1152x2048 PNG
+        noise, sent = StrictNoise(), []
+        gw = _gateway_with(sent, noise)
+        gw._send_envelope(0, body)
+        pieces, outer = _reassemble(noise.sent)
+        self.assertGreater(len(pieces), 30)
+        self.assertEqual(bytes(outer.payload), body)
+        self.assertEqual(len(sent), len(pieces))
+        self.assertTrue(all(len(frame) <= muse.NOISE_MAX_PLAINTEXT for frame in noise.sent))
+
+    def test_split_starts_exactly_where_one_frame_stops_fitting(self):
+        for chunk_id in (7, -9_000_000_000_000_000_000):          # a short and a ten-byte varint
+            for size in (0, 1, 60_000, 65_000, 65_400, 65_490, 65_500, 65_505, 65_510, 65_515, 65_520, 70_000,
+                         130_000, 131_000):
+                frames = muse._transport_frames(bytes(size), chunk_id)
+                self.assertTrue(all(len(f) <= muse.NOISE_MAX_PLAINTEXT for f in frames), size)
+                pieces = []
+                for raw in frames:
+                    frame = muse.NoiseTransportFrame()
+                    frame.ParseFromString(raw)
+                    pieces.append(bytes(frame.payload))
+                self.assertEqual(b"".join(pieces), bytes(size), size)
+                as_one = muse.NoiseTransportFrame(chunk_id=chunk_id, chunk_index=0, total_chunks=1,
+                                                  payload=bytes(size)).SerializeToString()
+                self.assertEqual(len(frames) == 1, len(as_one) <= muse.NOISE_MAX_PLAINTEXT, size)
+
+    def test_pieces_of_two_requests_get_different_chunk_ids(self):
+        noise = StrictNoise()
+        gw = _gateway_with([], noise)
+        gw._send_envelope(0, bytes(200_000))
+        first = len(noise.sent)
+        gw._send_envelope(0, bytes(200_000))
+        ids_first = {muse.NoiseTransportFrame.FromString(f).chunk_id for f in noise.sent[:first]}
+        ids_second = {muse.NoiseTransportFrame.FromString(f).chunk_id for f in noise.sent[first:]}
+        self.assertEqual(len(ids_first), 1)
+        self.assertEqual(len(ids_second), 1)
+        self.assertNotEqual(ids_first, ids_second)
+
+    def test_real_noise_accepts_every_piece_and_the_far_end_reads_them_back(self):
+        import os
+        from noise.connection import NoiseConnection
+        a = NoiseConnection.from_name(b"Noise_XX_25519_AESGCM_SHA256")
+        b = NoiseConnection.from_name(b"Noise_XX_25519_AESGCM_SHA256")
+        a.set_as_initiator()
+        b.set_as_responder()
+        a.set_keypair_from_private_bytes(Keypair.STATIC, os.urandom(32))
+        b.set_keypair_from_private_bytes(Keypair.STATIC, os.urandom(32))
+        a.start_handshake()
+        b.start_handshake()
+        b.read_message(a.write_message(b""))
+        a.read_message(b.write_message(b""))
+        b.read_message(a.write_message(b""))
+        wire = []
+        gw = _gateway_with(wire, a)
+        body = os.urandom(1_500_000)
+        gw._send_envelope(0, body)
+        self.assertTrue(all(len(c) <= 65535 for c in wire))
+        pieces, outer = _reassemble([bytes(b.decrypt(c)) for c in wire])
+        self.assertEqual(bytes(outer.payload), body)
+
+
 if __name__ == "__main__":
     unittest.main()

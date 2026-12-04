@@ -62,6 +62,26 @@ with open(_asset_path("routes.json"), encoding="utf-8") as fh:
 
 SERVICE_IDS = {"daemon": 0, "sentinel": 1, "vault": 2, "authd": 3}
 
+# Noise allows 65535 bytes per transport message, 16 of them the AES-GCM tag. A request bigger than that (a chat message
+# with an attached image is base64 inside it) must be cut into numbered NoiseTransportFrames that share one chunk_id.
+NOISE_MAX_PLAINTEXT = 65535 - 16
+FRAME_PAYLOAD_BYTES = 60000          # payload per piece; the protobuf fields around it add under 30 bytes
+
+
+def _transport_frames(payload, chunk_id, piece_size=FRAME_PAYLOAD_BYTES):
+    """Serialized NoiseTransportFrames that carry `payload`.
+
+    A payload that fits goes out as one frame, byte for byte what was always sent. A bigger one is split into pieces
+    numbered 0..n-1, every piece carrying the same chunk_id and total_chunks=n.
+    """
+    single = NoiseTransportFrame(chunk_id=chunk_id, chunk_index=0, total_chunks=1, payload=payload).SerializeToString()
+    if len(single) <= NOISE_MAX_PLAINTEXT:
+        return [single]
+    pieces = [payload[i:i + piece_size] for i in range(0, len(payload), piece_size)]
+    return [NoiseTransportFrame(chunk_id=chunk_id, chunk_index=i, total_chunks=len(pieces),
+                                payload=piece).SerializeToString()
+            for i, piece in enumerate(pieces)]
+
 
 class AuthError(RuntimeError):
     pass
@@ -248,10 +268,10 @@ class Gateway:
     def _send_envelope(self, service_id, frame_bytes):
         outer = ServiceRequest(service=service_id, payload=frame_bytes)
         chunk_id = struct.unpack("<q", os.urandom(8))[0]
-        fr = NoiseTransportFrame(chunk_id=chunk_id, chunk_index=0, total_chunks=1,
-                                 payload=outer.SerializeToString())
-        with self._send_lock:
-            self.ws.send_bytes(bytes(self.noise.encrypt(fr.SerializeToString())))
+        frames = _transport_frames(outer.SerializeToString(), chunk_id)
+        with self._send_lock:                      # all pieces of one request go out together, in order
+            for frame in frames:
+                self.ws.send_bytes(bytes(self.noise.encrypt(frame)))
 
     def _read_frame(self):
         # Serialized so two threads can never interleave ws.recv / Noise

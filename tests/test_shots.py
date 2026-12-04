@@ -1137,6 +1137,55 @@ class FailedTakeTests(Fast):
         self.assertEqual(take["muse_verdict"]["verdict"], "PASS", take["muse_reply"])      # not the interim line "K1"
         self.assertIn("1152×2048", take["muse_reply"])
 
+    def _run_scripted(self, script):
+        """One keyframe take against a scripted chat; returns (finished snapshot, seconds it took, the take's manifest entry)."""
+        self.gw.polls, self.gw.sent = 0, False
+        self.gw.files["workspace/imagine_media/k1.webp"] = BytesFile(real_webp())
+        self.gw.script = script
+        started = time.monotonic()
+        snap = shots.tool_shot_run(self.client, "demo", "keyframe", "K1", None, None, None, 0, 1, 0, False)
+        snap = dl.tool_status(snap["job_id"], 60)
+        return snap, time.monotonic() - started, self.manifest()["keyframes"]["K1"]["takes"][0]
+
+    def test_verdict_line_before_the_file_is_kept_and_not_waited_for(self):
+        """The real Muse posts the verdict first, then the file, then 'Saved to: ...'. The last line must not hide the verdict,
+        and the job must not sit out the whole grace waiting for a line that has already arrived."""
+        self.import_it()
+        shots.VERDICT_GRACE_SECONDS = 8.0
+        snap, took, take = self._run_scripted({1: [
+            user_event(201, "request"),
+            assistant_text(202, "**K1 take 1 — CONDITIONAL** [Likely]. Gel is too thick. 1152×2048 verified."),
+            presentation_image(203, "workspace/imagine_media/k1.webp"),
+            assistant_text(204, "Saved to: workspace/imagine_media/k1.webp")]})
+        self.assertEqual(snap["state"], "done", snap)
+        self.assertEqual(take["muse_verdict"]["verdict"], "CONDITIONAL", take["muse_reply"])
+        self.assertIn("too thick", take["muse_reply"])
+        self.assertLess(took, 4.0, "waited for a verdict that was already in the chat")
+        self.assertIn("CONDITIONAL", snap["reply"]["text"])
+
+    def test_no_verdict_line_at_all_still_ends_after_the_grace(self):
+        self.import_it()
+        shots.VERDICT_GRACE_SECONDS = 1.0
+        snap, took, take = self._run_scripted({1: [
+            user_event(201, "request"),
+            presentation_image(203, "workspace/imagine_media/k1.webp"),
+            assistant_text(204, "Saved to: workspace/imagine_media/k1.webp")]})
+        self.assertEqual(snap["state"], "done", snap)
+        self.assertEqual(take["muse_verdict"]["verdict"], "UNKNOWN")
+        self.assertGreaterEqual(took, 0.9, "should have waited the grace for a verdict that never came")
+
+    def test_a_later_verdict_replaces_an_earlier_one_only_if_it_is_a_verdict(self):
+        self.import_it()
+        shots.VERDICT_GRACE_SECONDS = 8.0
+        snap, took, take = self._run_scripted({1: [
+            user_event(201, "request"),
+            assistant_text(202, "**K1 take 1 — PASS** [Certain]. 1152×2048 verified."),
+            presentation_image(203, "workspace/imagine_media/k1.webp"),
+            assistant_text(204, "Saved to: workspace/imagine_media/k1.webp"),
+            assistant_text(205, "Anything else you want me to change?")]})
+        self.assertEqual(snap["state"], "done", snap)
+        self.assertEqual(take["muse_verdict"]["verdict"], "PASS", take["muse_reply"])
+
     def test_old_manifests_without_session_info_say_so(self):
         self.import_it()
         m = self.manifest()
@@ -1153,8 +1202,8 @@ def _color(kind, sid, take):
 
 
 class MuseSimulator:
-    """Answers every chat.stream like Muse does: an interim line, then the file, then the verdict line. One reply per message,
-    in arrival order. Records what each message carried and how many were being answered at once."""
+    """Answers every chat.stream like the real Muse: the verdict line first, then the file, then a "Saved to:" line. One reply
+    per message, in arrival order. Records what each message carried and how many were being answered at once."""
     PATTERN = re.compile(r"(Step 0, character reference|Step 1, keyframe|Step 2, clip) (\S+), take (\d+)")
     KIND = {"Step 0, character reference": "ref", "Step 1, keyframe": "keyframe", "Step 2, clip": "clip"}
 
@@ -1192,8 +1241,6 @@ class MuseSimulator:
         try:
             import io as _io
             from PIL import Image
-            self._add(lambda s: assistant_text(s, sid))
-            time.sleep(self.step)
             if kind == "clip":
                 path, data = f"workspace/imagine_media/{sid}_t{take}.mp4", tiny_mp4(5) + f"MARK:{sid}:{take}".encode()
                 event = lambda s: video_event(s, path)
@@ -1205,9 +1252,11 @@ class MuseSimulator:
                 event = lambda s: presentation_image(s, path)
                 verdict = f"**{sid} take {take} — PASS** [Certain]. 1152×2048 verified."
             self.gw.files[path] = BytesFile(data)
+            self._add(lambda s: assistant_text(s, verdict))
+            time.sleep(self.step)
             self._add(event)
             time.sleep(self.step)
-            self._add(lambda s: assistant_text(s, verdict))
+            self._add(lambda s: assistant_text(s, f"Saved to: {path}"))
         finally:
             with self.lock:
                 self.active -= 1

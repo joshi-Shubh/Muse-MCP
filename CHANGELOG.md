@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.4
+
+Two bugs that a real ad (7 keyframes, 12 clip takes) found in the shot runner. The tests with a simulated Muse had not
+caught either one, because the simulation was not like the real Muse in these two places.
+
+- **Attached images over about 48 KB failed.** Every request is encrypted in one piece and the Noise protocol allows at
+  most 65 535 bytes per message, so any take that attached an image (a keyframe PNG is a few MB) ended with
+  `GATEWAY_ERROR ... less or equal 65535 bytes`. The error came from the client itself; nothing reached Muse. A request
+  that does not fit is now split into numbered pieces (`chunk_index` / `total_chunks` of the transport frame that was
+  already there). A request that fits still goes out as one unchanged message. Checked live: a 2.3 MB attachment was
+  accepted by Muse and the keyframe was made.
+- **Muse's verdict was thrown away and every take waited two extra minutes.** Muse writes its reply in this order: the
+  verdict line (`Y04 take 2 - PASS ...`), then the file, then a `Saved to: ...` line. The runner kept only the latest
+  reply, so it stored `UNKNOWN` and then waited out the whole 120 second verdict grace period for a verdict that had
+  already arrived. It now keeps the verdict reply and ends the take as soon as the file has landed. Checked live: a
+  keyframe retake in an idle chat took 55 seconds (the same kind of take took about 160 seconds before), and
+  `muse_shots_status` showed `muse: PASS`. That is one sample.
+- Takes recorded by 0.3.3 keep `muse: UNKNOWN`. Muse did grade them; the real verdicts are in `muse_history`. Nothing is
+  rewritten.
+- Tests: the simulated Muse now answers in the real order (verdict, file, `Saved to`). New tests cover splitting a large
+  request (size limit, order, distinct chunk ids, a real Noise round trip of 1.5 MB) and keeping the verdict when the
+  `Saved to` line comes last.
+- `docs/SHOT_RUNNER.md`: batching timings from the live run, the real order of Muse's reply, and a note that a clip can
+  come back longer than asked (one 5 second request came back as 10.0 seconds; the runner records the measured length).
+
 ## 0.3.3
 
 A way to update for people who already installed an older version, and the outdated PDF guides are gone.

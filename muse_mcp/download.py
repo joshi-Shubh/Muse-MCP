@@ -926,6 +926,15 @@ def _log_job(job: Dict[str, Any]) -> None:
         pass
 
 
+def _reply_satisfies(reply_ok: Callable[[str], bool], text: str) -> bool:
+    """True when `text` is the reply the caller was waiting for. A checker that fails counts as satisfied, so a bug in
+    it can never make a job wait out its whole grace."""
+    try:
+        return bool(reply_ok(text or ""))
+    except Exception:
+        return True
+
+
 def _generate_job(
     job: Dict[str, Any],
     handle: GatewayHandle,
@@ -1013,19 +1022,26 @@ def _generate_job(
                 return True
             with _JOBS_LOCK:
                 text = (job.get("reply") or {}).get("text") or ""
-            try:
-                return bool(reply_ok(text))
-            except Exception:
-                return True
+            return _reply_satisfies(reply_ok, text)
+
+        verdict_row: Dict[str, Any] = {}      # the reply that satisfied reply_ok; a later line ("Saved to: ...") must not hide it
+
+        def note_reply(ev: Dict[str, Any]) -> None:
+            nonlocal reply_seq
+            reply_seq = ev.get("seq") or 0
+            row = _event_row(ev)
+            if reply_ok is not None and _reply_satisfies(reply_ok, row["text"]):
+                verdict_row.clear()
+                verdict_row.update(seq=row["seq"], text=row["text"])
+            shown = verdict_row or row
+            _touch(job, reply={"seq": shown["seq"], "text": shown["text"]})
         try:
             while time.monotonic() < deadline:
                 new = _retry(handle, lambda gw: _new_events(gw, scope, baseline))
                 now = time.monotonic()
                 for ev in new:
                     if is_reply(ev, baseline) and (ev.get("seq") or 0) > reply_seq:
-                        reply_seq = ev.get("seq") or 0
-                        row = _event_row(ev)
-                        _touch(job, reply={"seq": row["seq"], "text": row["text"]})
+                        note_reply(ev)
                         last_relevant = now
                 for path in extract_media_paths(new, baseline, skip):
                     if path in seen:
@@ -1058,9 +1074,7 @@ def _generate_job(
         try:        # re-read the reply once more now that the files are in: the first reply seen can be an interim line
             for ev in _retry(handle, lambda gw: _new_events(gw, scope, baseline)):
                 if is_reply(ev, baseline) and (ev.get("seq") or 0) > reply_seq:
-                    reply_seq = ev.get("seq") or 0
-                    row = _event_row(ev)
-                    _touch(job, reply={"seq": row["seq"], "text": row["text"]})
+                    note_reply(ev)
         except Exception:
             pass
         if not media_found:

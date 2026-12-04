@@ -106,11 +106,25 @@ interrupted after a minute.
 
 ## Batching
 
-Images take roughly 30 seconds and can be fired together; the per-chat guard lines them up. Clips take roughly 60 to 100
-seconds. `queue_minutes` is a waiting limit, not a fair line: a call waits for the chat slot for at most that long and is
-then refused (its take is dropped, nothing is sent), and waiting calls get the slot in no guaranteed order. Fire clips in
-batches of about 6 or pass `queue_minutes=45`, and call again for any shot that returns `CHAT_BUSY` or `QUEUE_FULL`.
-These timings come from live runs; the queue behaviour is read from the code and tested against a simulated Muse.
+Images can be fired together; the per-chat guard lines them up. In an idle chat a keyframe took about 55 seconds with
+0.3.4 (about 160 seconds with 0.3.3, which also waited out a verdict grace period that is gone now). Muse works one
+request per chat at a time, so a batch is a queue: in a live run of 12 clip takes fired together the takes reported 190
+to 1580 seconds each, almost all of it waiting for the chat slot, and the 12 were finished in about 35 minutes, one
+after the other. That run still had the grace wait, so expect somewhat less now (not measured). `queue_minutes` is a
+waiting limit, not a fair line: a call waits for the chat slot for at most that long and is then refused (its take is
+dropped, nothing is sent), and waiting calls get the slot in no guaranteed order. Fire clips in batches of about 6 or
+pass `queue_minutes=45`, and call again for any shot that returns `CHAT_BUSY` or `QUEUE_FULL`.
+The timings and Muse's reply order come from one live run (7 keyframes, 12 clip takes); the slot order is read from the
+code and tested against a simulated Muse.
+
+**What Muse's reply looks like.** For each take Muse first posts its verdict line (`Y04 take 2 - PASS ...`, with its
+reasons), then the file, then a `Saved to: ...` line. The runner keeps the verdict reply. A clip can also come back
+longer than asked: a 5 second request once returned 10.0 seconds; `muse_shots_status` shows the measured length.
+
+**Grading clips.** Muse grades the whole video; a handful of stills misses motion (a hand that returns at the end, a
+head that bows, a face that turns). In the live run a stills check graded two clips PASS that Muse graded
+CONDITIONAL, and missed a visible face and an early cut-off on two others. Use Muse's "safe to use" window as the upper
+limit for `usable_to` unless you have watched the clip.
 
 ## Files on disk
 
